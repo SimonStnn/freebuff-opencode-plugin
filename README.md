@@ -5,12 +5,13 @@
 **Your Freebuff models, inside OpenCode's model picker.**
 
 [![CI](https://github.com/SimonStnn/freebuff-opencode-plugin/actions/workflows/ci.yml/badge.svg)](https://github.com/SimonStnn/freebuff-opencode-plugin/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/github/package-json/v/SimonStnn/freebuff-opencode-plugin?logo=npm&label=version)](package.json)
 [![Releases](https://img.shields.io/badge/releases-view-2ea44f?logo=github)](https://github.com/SimonStnn/freebuff-opencode-plugin/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Node.js](https://img.shields.io/badge/node-%E2%89%A520-3c873a?logo=node.js&logoColor=white)](package.json)
 [![OpenCode](https://img.shields.io/badge/opencode-2.x-000000)](https://opencode.ai)
-[![PRs welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](https://github.com/SimonStnn/freebuff-opencode-plugin/pulls)
+[![Platform](https://img.shields.io/badge/platform-linux%20%7C%20macOS-lightgrey)](#requirements)
+[![Dependencies](https://img.shields.io/badge/dependencies-0-brightgreen)](package.json)
+[![Unofficial](https://img.shields.io/badge/unofficial-not%20affiliated-orange)](#notes-and-limitations)
 
 </div>
 
