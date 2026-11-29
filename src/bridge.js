@@ -6,7 +6,7 @@
 
 import crypto from "node:crypto"
 import http from "node:http"
-import { askOfficialCLI } from "./cli.js"
+import { askOfficialCLI, DEFAULT_CLI_CWD } from "./cli.js"
 import { createFreebuffClient, loadCredentials } from "./freebuff.js"
 import { FALLBACK_MODELS } from "./models.js"
 import { buildCompletion, parseBody, promptFromMessages, writeSSE } from "./util.js"
@@ -146,7 +146,7 @@ export async function createBridge({
       text = await locked(() => askOfficialCLI({
         prompt,
         modelKey: model.key || model.id,
-        cwd: process.env.FREEBUFF_CLI_CWD || process.cwd(),
+        cwd: process.env.FREEBUFF_CLI_CWD || DEFAULT_CLI_CWD,
         timeoutMs: Number(process.env.FREEBUFF_CLI_TIMEOUT_MS) || 180_000,
         log,
       }))

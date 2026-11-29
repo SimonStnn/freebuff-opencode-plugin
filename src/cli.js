@@ -11,10 +11,15 @@ import { fileURLToPath } from "node:url"
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const HELPER = path.resolve(HERE, "..", "scripts", "freebuff-cli.py")
 
+// The official CLI indexes its working directory on every launch. Use this
+// small integration repo instead of the caller's cwd: chat is text-only, and a
+// large cwd can make the CLI take minutes to become ready.
+export const DEFAULT_CLI_CWD = path.resolve(HERE, "..")
+
 export function askOfficialCLI({
   prompt,
   modelKey,
-  cwd = process.cwd(),
+  cwd = DEFAULT_CLI_CWD,
   timeoutMs = 180_000,
   log = () => {},
 } = {}) {

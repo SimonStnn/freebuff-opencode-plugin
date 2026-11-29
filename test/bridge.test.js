@@ -18,18 +18,17 @@ test("model ids are stable, unique OpenCode ids", () => {
   }
 })
 
-test("messages become one single-line CLI prompt", () => {
+test("messages become one single-line CLI prompt without harness instructions", () => {
   const prompt = promptFromMessages([
     { role: "system", content: "Be concise." },
+    { role: "developer", content: "You are an agent in a harness." },
     { role: "user", content: "Hello\nworld" },
     { role: "assistant", content: "Hi" },
   ])
 
-  assert.equal(
-    prompt,
-    "[Instructions from the calling application] Be concise. [End of instructions] Hello world Assistant: Hi",
-  )
+  assert.equal(prompt, "Hello world Assistant: Hi")
   assert.ok(!prompt.includes("\n"))
+  assert.ok(!prompt.includes("harness"))
 })
 
 test("SSE is aggregated into an OpenAI completion", () => {

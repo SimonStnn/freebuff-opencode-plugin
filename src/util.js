@@ -49,9 +49,10 @@ function normalizeToolArguments(raw) {
 
 /**
  * Turn OpenAI-style messages into one single-line prompt for the official CLI.
- * The CLI has its own system prompt and tool runtime, so caller instructions
- * are passed through as text and line breaks are flattened to avoid accidental
- * submits in the terminal.
+ * The official CLI has its own system prompt and tool runtime. OpenCode's
+ * system/developer instructions are intentionally dropped: sending the full
+ * harness prompt into the CLI's input box is both unnecessary and large enough
+ * to stall the terminal. Only the actual conversation text is forwarded.
  */
 export function promptFromMessages(messages) {
   const input = Array.isArray(messages) ? messages : []
@@ -60,11 +61,10 @@ export function promptFromMessages(messages) {
   for (const message of input) {
     if (!message || typeof message !== "object") continue
     const role = String(message.role || "")
+    if (role === "system" || role === "developer") continue
     const text = contentToText(message.content)
     if (!text) continue
-    if (role === "system" || role === "developer") {
-      parts.push(`[Instructions from the calling application]\n${text}\n[End of instructions]`)
-    } else if (role === "assistant") {
+    if (role === "assistant") {
       parts.push(`Assistant: ${text}`)
     } else if (role === "tool" || role === "function") {
       parts.push(`Tool result: ${text}`)

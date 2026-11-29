@@ -33,13 +33,21 @@ freebuff login
 
 ## Use
 
-Run OpenCode from this directory:
+The plugin is registered globally in `~/.config/opencode/opencode.jsonc`, so Freebuff models are available in new OpenCode sessions from any directory, not only this repo:
+
+```jsonc
+{
+  "plugins": ["/home/ubuntu/freebuff-integration/.opencode/plugins/freebuff"]
+}
+```
+
+Start OpenCode anywhere and open `/models`:
 
 ```sh
 opencode
 ```
 
-Then open `/models` and select any `freebuff/...` model, for example:
+Then select any `freebuff/...` model, for example:
 
 ```text
 freebuff/deepseek-v4-1-flash
@@ -50,16 +58,23 @@ freebuff/glyph-cluster
 To verify registration without opening the TUI:
 
 ```sh
-opencode models --standalone | grep '^freebuff/'
+opencode models | grep '^freebuff/'
 ```
 
-To send one test prompt:
+To send one test prompt in a normal/new session:
 
 ```sh
-opencode run --standalone --model freebuff/deepseek-v4-1-flash "Reply with exactly: OK"
+opencode run --model freebuff/solar-mini-4 "Reply with exactly: OK"
 ```
 
-Each chat request briefly opens the real CLI in a private PTY, temporarily selects the requested model in the CLI settings, waits for the CLI's own transcript to contain the completed answer, and then restores the previous settings. Requests are serialized so this never races with another bridge request.
+Use `--standalone` if you want a separate OpenCode process instead of the background service:
+
+```sh
+opencode models --standalone | grep '^freebuff/'
+opencode run --standalone --model freebuff/solar-mini-4 "Reply with exactly: OK"
+```
+
+Each chat request briefly opens the real CLI in a private PTY using this small repo as its working directory, temporarily selects the requested model in the CLI settings, waits for the CLI's own transcript to contain the completed answer, and then restores the previous settings. Requests are serialized so this never races with another bridge request. Session titles are generated locally to avoid an extra CLI round trip.
 
 ## Tests
 
@@ -100,7 +115,7 @@ Useful environment variables:
 | `FREEBUFF_CONFIG_DIR` | Override the official CLI config directory. |
 | `FREEBUFF_AUTH_TOKEN` | Use an auth token from the environment for catalog reads instead of the CLI credentials file. |
 | `FREEBUFF_CLI` | Path to the official `freebuff` executable. |
-| `FREEBUFF_CLI_CWD` | Directory passed to the CLI. Defaults to the bridge process working directory. |
+| `FREEBUFF_CLI_CWD` | Directory passed to the CLI. Defaults to this integration repo (small and fast to index). |
 | `FREEBUFF_CLI_TIMEOUT_MS` | Maximum wait for one CLI answer (default `180000`). |
 | `FREEBUFF_PYTHON` | Python 3 executable used for the PTY helper. |
 | `FREEBUFF_CLI_DEBUG=1` | Print helper diagnostics to stderr. |

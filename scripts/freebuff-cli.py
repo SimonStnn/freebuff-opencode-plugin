@@ -34,18 +34,29 @@ def write_json(path, value):
     path.write_text(json.dumps(value, indent=2) + "\n")
 
 
-def kill(process):
-    if process.poll() is not None:
-        return
-    try:
-        process.terminate()
-        process.wait(timeout=5)
-    except Exception:
+def write_all(fd, data):
+    """Write to a PTY without blocking forever when its buffer fills up."""
+    view = memoryview(data)
+    while view:
+        _, writable, _ = select.select([], [fd], [], 5)
+        if not writable:
+            raise TimeoutError("timed out writing the prompt to the Freebuff CLI")
+        written = os.write(fd, view[:4096])
+        view = view[written:]
+
+
+def kill(process, pgid):
+    """Stop the CLI wrapper and every process it spawned."""
+    for sig in (signal.SIGTERM, signal.SIGKILL):
         try:
-            process.kill()
-            process.wait(timeout=5)
-        except Exception:
+            os.killpg(pgid, sig)
+        except ProcessLookupError:
             pass
+        try:
+            process.wait(timeout=3)
+            return
+        except Exception:
+            continue
 
 
 def parse_args():
@@ -96,7 +107,9 @@ def main():
             env=env,
             cwd=args.cwd,
             close_fds=True,
+            start_new_session=True,
         )
+        pgid = process.pid
         os.close(slave)
 
         raw = bytearray()
@@ -135,7 +148,7 @@ def main():
             pump(0.5)
             debug(f"cli ready after {time.time() - started:.1f}s")
 
-            os.write(master, prompt.encode("utf-8") + b"\r")
+            write_all(master, prompt.encode("utf-8") + b"\r")
 
             while time.time() < deadline and not answer:
                 pump(0.5)
@@ -186,7 +199,7 @@ def main():
             except OSError:
                 pass
             pump(1)
-            kill(process)
+            kill(process, pgid)
             restore()
             try:
                 os.close(master)
