@@ -4,7 +4,7 @@
 
 **Your Freebuff models, inside OpenCode's model picker.**
 
-[![CI](https://github.com/SimonStnn/freebuff-opencode-plugin/actions/workflows/ci.yml/badge.svg)](https://github.com/SimonStnn/freebuff-opencode-plugin/actions/workflows/ci.yml)
+[![CI](https://img.shields.io/badge/CI-GitHub%20Actions-2088ff?logo=githubactions&logoColor=white)](https://github.com/SimonStnn/freebuff-opencode-plugin/actions/workflows/ci.yml)
 [![Releases](https://img.shields.io/badge/releases-view-2ea44f?logo=github)](https://github.com/SimonStnn/freebuff-opencode-plugin/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Node.js](https://img.shields.io/badge/node-%E2%89%A520-3c873a?logo=node.js&logoColor=white)](package.json)
@@ -182,7 +182,7 @@ curl http://127.0.0.1:8787/v1/chat/completions \
 
 | Variable | Purpose |
 | --- | --- |
-| `FREEBUFF_API_BASE` | Override the Freebuff API origin for catalog reads (default `https://www.codebuff.com`). |
+| `FREEBUFF_API_BASE` | Override the Freebuff API origin for catalog reads (default `https://www.codebuff.com`). `FREEBUFF_HOST` is accepted as an alias. |
 | `FREEBUFF_CONFIG_DIR` | Override the official CLI config directory. |
 | `FREEBUFF_AUTH_TOKEN` | Use an auth token from the environment for catalog reads instead of the CLI credentials file. |
 | `FREEBUFF_CLI` | Path to the official `freebuff` executable. |
