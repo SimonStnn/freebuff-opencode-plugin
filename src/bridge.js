@@ -5,13 +5,18 @@
 // official Freebuff CLI because free mode refuses direct third-party API calls.
 
 import crypto from "node:crypto"
+import fs from "node:fs"
 import http from "node:http"
 import { askOfficialCLI, DEFAULT_CLI_CWD } from "./cli.js"
 import { createFreebuffClient, loadCredentials } from "./freebuff.js"
 import { FALLBACK_MODELS } from "./models.js"
 import { buildCompletion, parseBody, promptFromMessages, writeSSE } from "./util.js"
 
-const VERSION = "2.0.0"
+// Report the packaged version instead of a hand-maintained constant, so the
+// bridge, /health and package.json can never drift apart.
+const VERSION = JSON.parse(
+  fs.readFileSync(new URL("../package.json", import.meta.url), "utf8"),
+).version
 
 function json(res, status, value) {
   if (res.destroyed) return

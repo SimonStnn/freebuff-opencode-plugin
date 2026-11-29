@@ -22,6 +22,12 @@ jobs:
         with:
           node-version: 22
 
+      - name: Parse the Python helper
+        run: python3 -c "import ast, pathlib; ast.parse(pathlib.Path('scripts/freebuff-cli.py').read_text())"
+
+      - name: Check entrypoints
+        run: npm run check
+
       - name: Verify the tag matches package.json
         run: |
           tag="${GITHUB_REF_NAME#v}"

@@ -147,12 +147,13 @@ refreshed from the live catalog in the background. A few examples:
 | `deepseek-v4-1-flash-fast` | DeepSeek V4.1 Flash Fast | 1M | multimodal |
 | `grok-5` | Grok 5 | 2M | multimodal |
 | `qwen4-max` | Qwen4 Max | 1M | multimodal |
-| `gpt-6.2` | GPT-6.2 | 400K | multimodal |
+| `gpt-6-2` | GPT-6.2 | 400K | multimodal |
 | `solar-mini-4` | Solar Mini 4 | 500K | |
 | `glyph-cluster` | Glyph Cluster | 256K | |
 | `claude-opus-5-5-early-access` | Claude Opus 5.5 | 400K | early access |
 
-The full, live list comes from your account:
+The full, live list comes from your account. With the standalone bridge running
+(`npm start`, see below), query it directly:
 
 ```sh
 curl http://127.0.0.1:8787/v1/models -H 'Authorization: Bearer freebuff-local'
