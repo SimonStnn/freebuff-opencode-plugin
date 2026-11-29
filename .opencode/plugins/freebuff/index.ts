@@ -18,13 +18,23 @@ interface TitleEvent {
   result?: string
 }
 
+interface HttpRequestEvent {
+  sessionID?: string
+  kind?: string
+  request: { headers: { set: (name: string, value: string) => void } }
+}
+
 interface PluginContext {
   provider: {
     transform: (editor: (editor: ProviderEditor) => void | Promise<void>) => Promise<unknown>
     reload: () => Promise<unknown>
   }
   session: {
-    hook: (name: string, handler: (event: TitleEvent) => void) => Promise<unknown>
+    hook: <T>(
+      name: string,
+      handler: (event: T) => void,
+      options?: { providerID?: string },
+    ) => Promise<unknown>
   }
 }
 
@@ -147,12 +157,27 @@ export default {
     // This hook is per plugin instance/location, so register it every time.
     // It avoids a slow official-CLI round trip just to name a session.
     try {
-      await ctx.session.hook("title", (event) => {
+      await ctx.session.hook("title", (event: TitleEvent) => {
         if (event.model?.providerID !== "freebuff") return
         event.result = localTitle(event.messages)
       })
     } catch {
       // Older plugin contexts may not expose session hooks; chat still works.
+    }
+
+    // Tag each real turn with its OpenCode session so the bridge can resume the
+    // matching Freebuff chat on the next message. Auxiliary kinds are marked so
+    // the bridge can reject them without spending a metered CLI session.
+    try {
+      await ctx.session.hook("http.request", (event: HttpRequestEvent) => {
+        const kind = event.kind || "unknown"
+        event.request.headers.set("x-freebuff-kind", kind)
+        if (kind === "primary" && event.sessionID) {
+          event.request.headers.set("x-freebuff-session", event.sessionID)
+        }
+      }, { providerID: "freebuff" })
+    } catch {
+      // Session continuity is best effort; untagged requests still work.
     }
 
     let state = globalState[STATE]

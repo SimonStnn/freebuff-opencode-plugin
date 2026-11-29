@@ -85,7 +85,15 @@ export interface ParsedResult {
 // Progressive updates read from the official CLI's own transcript.
 export type CLIEvent =
   | { type: "reasoning" | "content" | "activity"; text: string }
-  | { type: "result"; ok: boolean; text: string; error: string }
+  | {
+      type: "result"
+      ok: boolean
+      text: string
+      error: string
+      // The CLI's chat directory name, usable with `freebuff --continue <id>`.
+      conversationId?: string
+      exitCode?: number | null
+    }
 
 export interface BridgeOptions {
   port?: number
