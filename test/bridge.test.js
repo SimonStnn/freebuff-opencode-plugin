@@ -1,0 +1,53 @@
+import assert from "node:assert/strict"
+import test from "node:test"
+import { FALLBACK_MODELS } from "../src/models.js"
+import { buildCompletion, parseSSE, promptFromMessages, slug } from "../src/util.js"
+
+test("model ids are stable, unique OpenCode ids", () => {
+  const ids = FALLBACK_MODELS.map((model) => model.id)
+  assert.ok(ids.length > 10)
+  assert.equal(new Set(ids).size, ids.length)
+  for (const id of ids) {
+    assert.match(id, /^[a-z0-9-]+$/)
+    assert.ok(!id.startsWith("-") && !id.endsWith("-"))
+  }
+  for (const model of FALLBACK_MODELS) {
+    assert.match(model.key, /^m-[0-9a-f]+$/)
+    assert.ok(model.name)
+    assert.ok(model.contextWindow > 0)
+  }
+})
+
+test("messages become one single-line CLI prompt", () => {
+  const prompt = promptFromMessages([
+    { role: "system", content: "Be concise." },
+    { role: "user", content: "Hello\nworld" },
+    { role: "assistant", content: "Hi" },
+  ])
+
+  assert.equal(
+    prompt,
+    "[Instructions from the calling application] Be concise. [End of instructions] Hello world Assistant: Hi",
+  )
+  assert.ok(!prompt.includes("\n"))
+})
+
+test("SSE is aggregated into an OpenAI completion", () => {
+  const raw = [
+    'data: {"choices":[{"delta":{"content":"Hel"}}]}',
+    'data: {"choices":[{"delta":{"content":"lo"},"finish_reason":"stop"}],"usage":{"total_tokens":2}}',
+    "data: [DONE]",
+  ].join("\n")
+  const parsed = parseSSE(raw)
+  const completion = buildCompletion(parsed, "test-model")
+
+  assert.equal(parsed.text, "Hello")
+  assert.equal(parsed.finishReason, "stop")
+  assert.equal(completion.choices[0].message.content, "Hello")
+  assert.equal(completion.usage.total_tokens, 2)
+})
+
+test("slug creates readable model ids", () => {
+  assert.equal(slug("Claude Haiku 5.5 · 100k context"), "claude-haiku-5-5-100k-context")
+  assert.equal(slug("DeepSeek V4.1 Flash"), "deepseek-v4-1-flash")
+})

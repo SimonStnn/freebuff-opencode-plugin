@@ -1,0 +1,67 @@
+// Runs the installed official Freebuff CLI and returns its answer.
+//
+// Freebuff free mode explicitly refuses third-party API clients, so all chat
+// traffic goes through the real CLI terminal UI. The helper reads the CLI's
+// own local chat transcript instead of scraping terminal escape codes.
+
+import { spawn } from "node:child_process"
+import path from "node:path"
+import { fileURLToPath } from "node:url"
+
+const HERE = path.dirname(fileURLToPath(import.meta.url))
+const HELPER = path.resolve(HERE, "..", "scripts", "freebuff-cli.py")
+
+export function askOfficialCLI({
+  prompt,
+  modelKey,
+  cwd = process.cwd(),
+  timeoutMs = 180_000,
+  log = () => {},
+} = {}) {
+  if (!prompt || !modelKey) return Promise.reject(new Error("prompt and modelKey are required"))
+
+  const args = [
+    HELPER,
+    `--prompt=${prompt}`,
+    `--model-key=${modelKey}`,
+    `--cwd=${cwd}`,
+    `--timeout=${Math.max(10_000, timeoutMs)}`,
+  ]
+
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.env.FREEBUFF_PYTHON || "python3", args, {
+      stdio: ["ignore", "pipe", "pipe"],
+      env: process.env,
+    })
+    let stdout = ""
+    let stderr = ""
+
+    child.stdout.setEncoding("utf8")
+    child.stderr.setEncoding("utf8")
+    child.stdout.on("data", (chunk) => { stdout += chunk })
+    child.stderr.on("data", (chunk) => { stderr += chunk })
+
+    child.on("error", (error) => {
+      reject(new Error(`could not start Freebuff CLI helper: ${error.message}`))
+    })
+
+    child.on("close", () => {
+      const trimmed = stdout.trim()
+      if (!trimmed) {
+        log("cli", stderr.trim() || "CLI helper returned no output")
+        return reject(new Error("Freebuff CLI helper returned no output"))
+      }
+      let result
+      try {
+        result = JSON.parse(trimmed)
+      } catch {
+        log("cli", `invalid helper output: ${trimmed.slice(0, 500)}`)
+        return reject(new Error("Freebuff CLI helper returned invalid output"))
+      }
+      if (!result.ok || !result.text) {
+        return reject(new Error(result.error || "Freebuff CLI returned no answer"))
+      }
+      resolve(result.text)
+    })
+  })
+}

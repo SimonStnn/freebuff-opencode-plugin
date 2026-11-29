@@ -1,0 +1,14 @@
+{
+  "name": "freebuff-opencode-integration",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Freebuff models for OpenCode via a local OpenAI-compatible bridge",
+  "scripts": {
+    "start": "node bin/freebuff-bridge.js",
+    "test": "node --test test/*.test.js"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
