@@ -48,32 +48,22 @@ function normalizeToolArguments(raw) {
 }
 
 /**
- * Turn OpenAI-style messages into one single-line prompt for the official CLI.
- * The official CLI has its own system prompt and tool runtime. OpenCode's
- * system/developer instructions are intentionally dropped: sending the full
- * harness prompt into the CLI's input box is both unnecessary and large enough
- * to stall the terminal. Only the actual conversation text is forwarded.
+ * Turn OpenAI-style messages into one small, single-line prompt for the CLI.
+ *
+ * The official CLI keeps its own conversation (keyed by its working directory)
+ * and has its own system prompt and tool runtime. Forwarding OpenCode's whole
+ * transcript duplicates context, makes prompts huge, and can fill the PTY input
+ * buffer before the CLI is ready to read. Only the latest user message is sent.
  */
 export function promptFromMessages(messages) {
   const input = Array.isArray(messages) ? messages : []
-  const parts = []
-
-  for (const message of input) {
-    if (!message || typeof message !== "object") continue
-    const role = String(message.role || "")
-    if (role === "system" || role === "developer") continue
-    const text = contentToText(message.content)
-    if (!text) continue
-    if (role === "assistant") {
-      parts.push(`Assistant: ${text}`)
-    } else if (role === "tool" || role === "function") {
-      parts.push(`Tool result: ${text}`)
-    } else {
-      parts.push(text)
-    }
-  }
-
-  return parts.join("\n\n").replace(/\s+/g, " ").trim()
+  const candidates = input.filter(
+    (message) => message && typeof message === "object" && message.role !== "system" && message.role !== "developer",
+  )
+  const latestUser = [...candidates].reverse().find((message) => message.role === "user")
+  const chosen = latestUser || [...candidates].reverse().find((message) => contentToText(message.content))
+  if (!chosen) return ""
+  return contentToText(chosen.content).replace(/\s+/g, " ").trim().slice(0, 16_000)
 }
 
 /** Parse an SSE body into one aggregated result. */

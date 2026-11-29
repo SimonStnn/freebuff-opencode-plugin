@@ -34,29 +34,41 @@ def write_json(path, value):
     path.write_text(json.dumps(value, indent=2) + "\n")
 
 
-def write_all(fd, data):
-    """Write to a PTY without blocking forever when its buffer fills up."""
+def write_all(fd, data, timeout=60):
+    """Write to a PTY in small chunks, waiting for the CLI to drain its buffer."""
     view = memoryview(data)
+    deadline = time.time() + timeout
     while view:
-        _, writable, _ = select.select([], [fd], [], 5)
-        if not writable:
+        remaining = deadline - time.time()
+        if remaining <= 0:
             raise TimeoutError("timed out writing the prompt to the Freebuff CLI")
-        written = os.write(fd, view[:4096])
+        _, writable, _ = select.select([], [fd], [], min(1.0, remaining))
+        if not writable:
+            continue
+        written = os.write(fd, view[:1024])
         view = view[written:]
 
 
 def kill(process, pgid):
     """Stop the CLI wrapper and every process it spawned."""
-    for sig in (signal.SIGTERM, signal.SIGKILL):
-        try:
-            os.killpg(pgid, sig)
-        except ProcessLookupError:
-            pass
-        try:
-            process.wait(timeout=3)
-            return
-        except Exception:
-            continue
+    try:
+        os.killpg(pgid, signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+    try:
+        process.wait(timeout=3)
+    except Exception:
+        pass
+    # The wrapper can exit while its real CLI binary is still alive. Always
+    # follow up with SIGKILL on the whole group before settings are restored.
+    try:
+        os.killpg(pgid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    try:
+        process.wait(timeout=1)
+    except Exception:
+        pass
 
 
 def parse_args():
@@ -201,6 +213,8 @@ def main():
             pump(1)
             kill(process, pgid)
             restore()
+            if DEBUG:
+                (config / f".freebuff-cli-raw-{os.getpid()}.log").write_bytes(bytes(raw[-200000:]))
             try:
                 os.close(master)
             except OSError:
