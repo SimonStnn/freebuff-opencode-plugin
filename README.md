@@ -189,6 +189,7 @@ curl http://127.0.0.1:8787/v1/chat/completions \
 | `FREEBUFF_CLI` | Path to the official `freebuff` executable. |
 | `FREEBUFF_CLI_CWD` | Directory passed to the CLI. Defaults to this repo (small and fast to index). |
 | `FREEBUFF_CLI_TIMEOUT_MS` | Maximum wait for one CLI answer (default `180000`). |
+| `FREEBUFF_NO_ATTRIBUTION` | Default `1`: strip Codebuff/AI attribution from CLI prompts and commits. Set to `0` to allow the official CLI's `Co-Authored-By` footer. |
 | `FREEBUFF_PYTHON` | Python 3 executable used for the PTY helper. |
 | `FREEBUFF_CLI_DEBUG=1` | Print helper diagnostics to stderr. |
 | `PORT`, `HOST`, `FREEBUFF_BRIDGE_KEY` | Standalone bridge listen address and API key. |
@@ -251,6 +252,9 @@ categorised by the labels in `.github/release.yml`.
 - Model availability and plans are controlled by Freebuff and can change at any
   time; the checked-in snapshot is a convenience, not a contract.
 - The bridge binds to loopback only. Do not expose it publicly.
+- AI attribution is disabled by default: `AGENTS.md` tells the CLI not to add
+  footers, and `FREEBUFF_NO_ATTRIBUTION=1` adds the same instruction to every
+  request. Set `FREEBUFF_NO_ATTRIBUTION=0` if you want the CLI's normal footer.
 
 ## License
 

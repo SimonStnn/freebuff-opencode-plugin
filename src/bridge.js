@@ -18,6 +18,11 @@ const VERSION = JSON.parse(
   fs.readFileSync(new URL("../package.json", import.meta.url), "utf8"),
 ).version
 
+// The official CLI adds "Generated with Codebuff" / Co-Authored-By trailers
+// unless it is told not to. This is the per-request form of that opt-out.
+const NO_ATTRIBUTION_PREFIX =
+  "Do not add any AI attribution, 'Generated with Codebuff' line, or Co-Authored-By trailer to commit messages or replies.\n\n"
+
 function json(res, status, value) {
   if (res.destroyed) return
   const body = JSON.stringify(value)
@@ -146,10 +151,15 @@ export async function createBridge({
       return json(res, 400, { error: { message: "messages contained no text", type: "invalid_request_error" } })
     }
 
+    // Default: no Codebuff/AI attribution. Set FREEBUFF_NO_ATTRIBUTION=0 to
+    // allow the official CLI's normal commit footer.
+    const noAttribution = process.env.FREEBUFF_NO_ATTRIBUTION !== "0"
+    const cliPrompt = noAttribution ? NO_ATTRIBUTION_PREFIX + prompt : prompt
+
     let text
     try {
       text = await locked(() => askOfficialCLI({
-        prompt,
+        prompt: cliPrompt,
         modelKey: model.key || model.id,
         cwd: process.env.FREEBUFF_CLI_CWD || DEFAULT_CLI_CWD,
         timeoutMs: Number(process.env.FREEBUFF_CLI_TIMEOUT_MS) || 180_000,
