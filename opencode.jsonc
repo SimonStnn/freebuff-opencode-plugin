@@ -1,0 +1,4 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "freebuff/deepseek-v4-1-flash"
+}
