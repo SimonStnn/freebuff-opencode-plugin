@@ -99,8 +99,14 @@ so the models are available in every session, from any directory:
 }
 ```
 
-Point that entry at the absolute path of the cloned repo, ending in
-`.opencode/plugins/freebuff`.
+OpenCode does not expand `~` in this list, so paste an absolute path. Print the
+one for your clone:
+
+```sh
+echo "$HOME/.local/share/freebuff-opencode-plugin/.opencode/plugins/freebuff"
+```
+
+The entry must end in `.opencode/plugins/freebuff`.
 
 ## Use
 
@@ -207,7 +213,24 @@ src/models.js                        Catalog snapshot used as a fallback list
 src/util.js                          Prompt/SSE conversion helpers
 opencode.jsonc                       Default OpenCode model
 test/bridge.test.js                  Unit tests
+.github/workflows/ci.yml             CI: syntax check, tests, package smoke test
+.github/workflows/release.yml        Tag-triggered GitHub Release
 ```
+
+### Releasing
+
+Releases are cut from tags, and the tag has to match `package.json`:
+
+```sh
+npm version 1.1.0 --no-git-tag-version   # or edit the version by hand
+git commit -am "Bump version to 1.1.0"
+git tag -a v1.1.0 -m "Release 1.1.0"   # annotated, so --follow-tags picks it up
+git push origin main --follow-tags
+```
+
+Pushing the tag runs `release.yml`: it re-runs the tests, packs the tarball and
+publishes a GitHub Release with notes generated from the merged pull requests,
+categorised by the labels in `.github/release.yml`.
 
 ## Troubleshooting
 
