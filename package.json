@@ -32,12 +32,18 @@
     "scripts/",
     ".opencode/",
     "opencode.jsonc",
+    "tsconfig.json",
     "README.md",
     "LICENSE"
   ],
   "scripts": {
-    "start": "node bin/freebuff-bridge.js",
-    "test": "node --test test/*.test.js",
-    "check": "node --check bin/freebuff-bridge.js && node --check .opencode/plugins/freebuff/index.js"
+    "start": "tsx bin/freebuff-bridge.ts",
+    "test": "tsx --test test/*.test.ts",
+    "check": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.7",
+    "tsx": "^4.23.15",
+    "typescript": "^5.9.3"
   }
 }

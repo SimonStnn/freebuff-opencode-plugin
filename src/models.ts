@@ -1,7 +1,9 @@
 // Freebuff catalog snapshot used as the fallback model list.
 // Refreshed from /api/v1/freebuff/models on 2026-11-29.
 // Locked/paid-plan rows are omitted.
-export const FALLBACK_MODELS = [
+import type { FreebuffModel } from "./types"
+
+export const FALLBACK_MODELS: FreebuffModel[] = [
   {
     id: "deepseek-v4-1-flash-fast",
     key: "m-096e75164d",

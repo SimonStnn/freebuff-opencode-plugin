@@ -7,6 +7,7 @@
 import { spawn } from "node:child_process"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
+import type { CLIEvent, LogFn } from "./types"
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const HELPER = path.resolve(HERE, "..", "scripts", "freebuff-cli.py")
@@ -16,13 +17,23 @@ const HELPER = path.resolve(HERE, "..", "scripts", "freebuff-cli.py")
 // large cwd can make the CLI take minutes to become ready.
 export const DEFAULT_CLI_CWD = path.resolve(HERE, "..")
 
+interface AskOptions {
+  prompt?: string
+  modelKey?: string
+  cwd?: string
+  timeoutMs?: number
+  log?: LogFn
+  onEvent?: (event: CLIEvent) => void
+}
+
 export function askOfficialCLI({
   prompt,
   modelKey,
   cwd = DEFAULT_CLI_CWD,
   timeoutMs = 180_000,
   log = () => {},
-} = {}) {
+  onEvent = () => {},
+}: AskOptions = {}): Promise<string> {
   if (!prompt || !modelKey) return Promise.reject(new Error("prompt and modelKey are required"))
 
   const args = [
@@ -40,28 +51,35 @@ export function askOfficialCLI({
     })
     let stdout = ""
     let stderr = ""
+    let result: Extract<CLIEvent, { type: "result" }> | null = null
 
     child.stdout.setEncoding("utf8")
     child.stderr.setEncoding("utf8")
-    child.stdout.on("data", (chunk) => { stdout += chunk })
-    child.stderr.on("data", (chunk) => { stderr += chunk })
+    child.stdout.on("data", (chunk: string) => { stdout += chunk })
+    child.stderr.on("data", (chunk: string) => { stderr += chunk })
 
-    child.on("error", (error) => {
+    child.on("error", (error: Error) => {
       reject(new Error(`could not start Freebuff CLI helper: ${error.message}`))
     })
 
     child.on("close", () => {
-      const trimmed = stdout.trim()
-      if (!trimmed) {
+      for (const line of stdout.split("\n")) {
+        const trimmed = line.trim()
+        if (!trimmed) continue
+        let event: CLIEvent
+        try {
+          event = JSON.parse(trimmed) as CLIEvent
+        } catch {
+          log("cli", `invalid helper output: ${trimmed.slice(0, 500)}`)
+          continue
+        }
+        if (event.type === "result") result = event
+        else onEvent(event)
+      }
+
+      if (!result) {
         log("cli", stderr.trim() || "CLI helper returned no output")
         return reject(new Error("Freebuff CLI helper returned no output"))
-      }
-      let result
-      try {
-        result = JSON.parse(trimmed)
-      } catch {
-        log("cli", `invalid helper output: ${trimmed.slice(0, 500)}`)
-        return reject(new Error("Freebuff CLI helper returned invalid output"))
       }
       if (!result.ok || !result.text) {
         return reject(new Error(result.error || "Freebuff CLI returned no answer"))
