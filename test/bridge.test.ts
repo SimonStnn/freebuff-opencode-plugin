@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { FALLBACK_MODELS } from "../src/models.js"
-import { buildCompletion, parseSSE, promptFromMessages, slug } from "../src/util.js"
+import { FALLBACK_MODELS } from "../src/models"
+import { buildCompletion, parseSSE, promptFromMessages, slug } from "../src/util"
 
 test("model ids are stable, unique OpenCode ids", () => {
   const ids = FALLBACK_MODELS.map((model) => model.id)
@@ -44,8 +44,8 @@ test("SSE is aggregated into an OpenAI completion", () => {
 
   assert.equal(parsed.text, "Hello")
   assert.equal(parsed.finishReason, "stop")
-  assert.equal(completion.choices[0].message.content, "Hello")
-  assert.equal(completion.usage.total_tokens, 2)
+  assert.equal((completion.choices as Array<{ message: { content: string } }>)[0].message.content, "Hello")
+  assert.equal((completion.usage as { total_tokens: number }).total_tokens, 2)
 })
 
 test("slug creates readable model ids", () => {

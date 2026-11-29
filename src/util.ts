@@ -1,7 +1,10 @@
 // Small pure helpers shared by the bridge and the plugin.
 // No dependencies: this file must stay safe to import from an OpenCode plugin.
 
-export function slug(value) {
+import type { ServerResponse } from "node:http"
+import type { ChatMessage, ContentPart, MessageContent, ParsedResult, ToolCall } from "./types"
+
+export function slug(value: unknown): string {
   return String(value ?? "")
     .normalize("NFKD")
     .toLowerCase()
@@ -11,7 +14,7 @@ export function slug(value) {
     .slice(0, 80)
 }
 
-export function normalizeName(value) {
+export function normalizeName(value: unknown): string {
   return String(value ?? "")
     .toLowerCase()
     .replace(/[·•]/g, " ")
@@ -19,15 +22,18 @@ export function normalizeName(value) {
     .trim()
 }
 
-export function contentToText(content) {
+export function contentToText(content: MessageContent | unknown): string {
   if (typeof content === "string") return content
   if (content == null) return ""
   if (Array.isArray(content)) {
     return content
-      .map((part) => {
+      .map((part: unknown) => {
         if (typeof part === "string") return part
-        if (part?.type === "text" && typeof part.text === "string") return part.text
-        if (typeof part?.text === "string") return part.text
+        if (part && typeof part === "object") {
+          const item = part as ContentPart
+          if (item.type === "text" && typeof item.text === "string") return item.text
+          if (typeof item.text === "string") return item.text
+        }
         return ""
       })
       .join("")
@@ -35,11 +41,11 @@ export function contentToText(content) {
   return String(content)
 }
 
-function normalizeToolArguments(raw) {
+function normalizeToolArguments(raw: unknown): string {
   const text = String(raw ?? "").trim()
   if (!text) return "{}"
   try {
-    const value = JSON.parse(text)
+    const value: unknown = JSON.parse(text)
     if (value && typeof value === "object" && !Array.isArray(value)) return JSON.stringify(value)
     return "{}"
   } catch {
@@ -55,8 +61,8 @@ function normalizeToolArguments(raw) {
  * transcript duplicates context, makes prompts huge, and can fill the PTY input
  * buffer before the CLI is ready to read. Only the latest user message is sent.
  */
-export function promptFromMessages(messages) {
-  const input = Array.isArray(messages) ? messages : []
+export function promptFromMessages(messages: unknown): string {
+  const input: ChatMessage[] = Array.isArray(messages) ? (messages as ChatMessage[]) : []
   const candidates = input.filter(
     (message) => message && typeof message === "object" && message.role !== "system" && message.role !== "developer",
   )
@@ -67,48 +73,50 @@ export function promptFromMessages(messages) {
 }
 
 /** Parse an SSE body into one aggregated result. */
-export function parseSSE(raw) {
+export function parseSSE(raw: unknown): ParsedResult {
   let text = ""
   let reasoning = ""
-  let usage = null
-  let finishReason = null
-  const calls = new Map()
+  let usage: Record<string, unknown> | null = null
+  let finishReason: string | null = null
+  const calls = new Map<number, { id: string; name: string; arguments: string }>()
 
   for (const line of String(raw ?? "").split("\n")) {
     if (!line.startsWith("data:")) continue
     const payload = line.slice(5).trim()
     if (!payload || payload === "[DONE]") continue
-    let chunk
+    let chunk: Record<string, unknown>
     try {
-      chunk = JSON.parse(payload)
+      chunk = JSON.parse(payload) as Record<string, unknown>
     } catch {
       continue
     }
-    if (chunk?.usage) usage = chunk.usage
-    const choice = chunk?.choices?.[0]
+    if (chunk.usage && typeof chunk.usage === "object") usage = chunk.usage as Record<string, unknown>
+    const choices = chunk.choices as Array<Record<string, unknown>> | undefined
+    const choice = choices?.[0]
     if (!choice) continue
-    const delta = choice.delta ?? choice.message ?? {}
+    const delta = (choice.delta ?? choice.message ?? {}) as Record<string, unknown>
     if (typeof delta.content === "string") text += delta.content
     if (typeof delta.reasoning_content === "string") reasoning += delta.reasoning_content
     if (Array.isArray(delta.tool_calls)) {
-      for (const call of delta.tool_calls) {
-        const index = Number.isInteger(call?.index) ? call.index : 0
+      for (const raw of delta.tool_calls as Array<Record<string, unknown>>) {
+        const index = Number.isInteger(raw.index) ? (raw.index as number) : 0
         const current = calls.get(index) ?? { id: "", name: "", arguments: "" }
-        if (call.id) current.id = call.id
-        if (call.function?.name) current.name += call.function.name
-        if (typeof call.function?.arguments === "string") current.arguments += call.function.arguments
+        if (typeof raw.id === "string") current.id = raw.id
+        const fn = raw.function as Record<string, unknown> | undefined
+        if (typeof fn?.name === "string") current.name += fn.name
+        if (typeof fn?.arguments === "string") current.arguments += fn.arguments
         calls.set(index, current)
       }
     }
-    if (choice.finish_reason) finishReason = choice.finish_reason
+    if (typeof choice.finish_reason === "string") finishReason = choice.finish_reason
   }
 
-  const toolCalls = [...calls.entries()]
+  const toolCalls: ToolCall[] = [...calls.entries()]
     .sort(([a], [b]) => a - b)
     .map(([index, call]) => ({
       index,
       id: call.id || `call_${index}`,
-      type: "function",
+      type: "function" as const,
       function: { name: call.name, arguments: normalizeToolArguments(call.arguments) },
     }))
     .filter((call) => call.function.name)
@@ -118,14 +126,14 @@ export function parseSSE(raw) {
 }
 
 /** Build a non-streaming OpenAI chat completion from parsed SSE data. */
-export function buildCompletion(parsed, model) {
-  const message = {
+export function buildCompletion(parsed: ParsedResult, model: string): Record<string, unknown> {
+  const message: Record<string, unknown> = {
     role: "assistant",
     content: parsed.text || (parsed.toolCalls.length ? null : ""),
   }
   if (parsed.reasoning) message.reasoning_content = parsed.reasoning
   if (parsed.toolCalls.length) {
-    message.tool_calls = parsed.toolCalls.map(({ index, ...call }) => call)
+    message.tool_calls = parsed.toolCalls.map(({ index: _index, ...call }) => call)
   }
   return {
     id: `chatcmpl-${Date.now().toString(36)}`,
@@ -138,10 +146,10 @@ export function buildCompletion(parsed, model) {
 }
 
 /** Write a parsed result back to an OpenAI-compatible streaming client. */
-export function writeSSE(res, parsed, model) {
+export function writeSSE(res: ServerResponse, parsed: ParsedResult, model: string): void {
   const id = `chatcmpl-${Date.now().toString(36)}`
   const created = Math.floor(Date.now() / 1000)
-  const send = (chunk) => res.write(`data: ${JSON.stringify(chunk)}\n\n`)
+  const send = (chunk: Record<string, unknown>) => res.write(`data: ${JSON.stringify(chunk)}\n\n`)
   const base = { id, object: "chat.completion.chunk", created, model }
 
   send({ ...base, choices: [{ index: 0, delta: { role: "assistant", content: "" }, finish_reason: null }] })
@@ -174,10 +182,14 @@ export function writeSSE(res, parsed, model) {
   res.end()
 }
 
-export function parseBody(raw) {
+export function parseBody(raw: string): Record<string, unknown> | null {
   if (!raw) return {}
   try {
-    return JSON.parse(raw)
+    const parsed: unknown = JSON.parse(raw)
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>
+    }
+    return null
   } catch {
     return null
   }

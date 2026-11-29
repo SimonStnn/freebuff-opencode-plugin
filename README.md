@@ -197,42 +197,48 @@ curl http://127.0.0.1:8787/v1/chat/completions \
 ## Development
 
 ```sh
-npm test        # unit tests (node:test, no dependencies)
-npm run check   # syntax-check the entrypoints
-npm start       # run the standalone bridge
+npm ci          # install the TypeScript toolchain
+npm test        # unit tests (node:test via tsx)
+npm run check   # typecheck with tsc --noEmit
+npm start       # run the standalone bridge via tsx
 ```
 
-The project has no runtime dependencies. The official CLI indexes its working
-directory on launch, which is why `FREEBUFF_CLI_CWD` defaults to this small repo.
+The project has no runtime dependencies, only dev dependencies for TypeScript.
+The official CLI indexes its working directory on launch, which is why
+`FREEBUFF_CLI_CWD` defaults to this small repo.
 
 ```text
-.opencode/plugins/freebuff/index.js  OpenCode V2 plugin: bridge lifecycle + model registration
+.opencode/plugins/freebuff/index.ts  OpenCode V2 plugin: bridge lifecycle + model registration
 scripts/freebuff-cli.py              PTY helper that drives the official CLI and reads its transcript
-src/cli.js                           Node wrapper around the official-CLI helper
-src/bridge.js                        OpenAI-compatible HTTP endpoints
-src/freebuff.js                      Read-only Freebuff catalog client
-src/models.js                        Catalog snapshot used as a fallback list
-src/util.js                          Prompt/SSE conversion helpers
+src/cli.ts                           Node wrapper around the official-CLI helper
+src/bridge.ts                        OpenAI-compatible HTTP endpoints
+src/freebuff.ts                      Read-only Freebuff catalog client
+src/models.ts                        Catalog snapshot used as a fallback list
+src/util.ts                          Prompt/SSE conversion helpers
+src/types.ts                         Shared TypeScript types
+tsconfig.json                        Strict TypeScript configuration
 opencode.jsonc                       Default OpenCode model
-test/bridge.test.js                  Unit tests
-.github/workflows/ci.yml             CI: syntax check, tests, package smoke test
+test/bridge.test.ts                  Unit tests
+.github/workflows/ci.yml             CI: typecheck, tests, package smoke test
 .github/workflows/release.yml        Tag-triggered GitHub Release
 ```
 
 ### Releasing
 
-Releases are cut from tags, and the tag has to match `package.json`:
+Releases are cut from tags named exactly `vx.x.x`, and the version has to match
+`package.json`:
 
 ```sh
 npm version 1.1.0 --no-git-tag-version   # or edit the version by hand
 git commit -am "Bump version to 1.1.0"
-git tag -a v1.1.0 -m "Release 1.1.0"   # annotated, so --follow-tags picks it up
+git tag -a v1.1.0 -m "v1.1.0"           # annotated, so --follow-tags picks it up
 git push origin main --follow-tags
 ```
 
-Pushing the tag runs `release.yml`: it re-runs the tests, packs the tarball and
-publishes a GitHub Release with notes generated from the merged pull requests,
-categorised by the labels in `.github/release.yml`.
+The release title is just the tag, for example `v1.1.0`. Pushing the tag runs
+`release.yml`: it typechecks, re-runs the tests, packs the tarball and publishes
+a GitHub Release with notes generated from the merged pull requests, categorised
+by the labels in `.github/release.yml`.
 
 ## Troubleshooting
 
@@ -243,7 +249,7 @@ categorised by the labels in `.github/release.yml`.
 | Chat times out | Raise `FREEBUFF_CLI_TIMEOUT_MS`. First launches of the CLI are slow. |
 | CLI helper fails to start | Ensure `python3` is on `PATH`, or set `FREEBUFF_PYTHON`. |
 | Answers take minutes | Point `FREEBUFF_CLI_CWD` at a small directory; the CLI indexes its cwd on launch. |
-| Model missing from the list | Refresh the snapshot in `src/models.js`, or let the bridge fetch the live catalog. |
+| Model missing from the list | Refresh the snapshot in `src/models.ts`, or let the bridge fetch the live catalog. |
 
 ## Notes and limitations
 

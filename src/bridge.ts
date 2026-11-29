@@ -7,23 +7,25 @@
 import crypto from "node:crypto"
 import fs from "node:fs"
 import http from "node:http"
-import { askOfficialCLI, DEFAULT_CLI_CWD } from "./cli.js"
-import { createFreebuffClient, loadCredentials } from "./freebuff.js"
-import { FALLBACK_MODELS } from "./models.js"
-import { buildCompletion, parseBody, promptFromMessages, writeSSE } from "./util.js"
+import type { IncomingMessage, ServerResponse } from "node:http"
+import { askOfficialCLI, DEFAULT_CLI_CWD } from "./cli"
+import { createFreebuffClient, loadCredentials } from "./freebuff"
+import { FALLBACK_MODELS } from "./models"
+import { buildCompletion, parseBody, promptFromMessages, writeSSE } from "./util"
+import type { BridgeHandle, BridgeOptions, FreebuffClient, FreebuffModel, LogFn } from "./types"
 
 // Report the packaged version instead of a hand-maintained constant, so the
 // bridge, /health and package.json can never drift apart.
-const VERSION = JSON.parse(
+const VERSION = (JSON.parse(
   fs.readFileSync(new URL("../package.json", import.meta.url), "utf8"),
-).version
+) as { version: string }).version
 
 // The official CLI adds "Generated with Codebuff" / Co-Authored-By trailers
 // unless it is told not to. This is the per-request form of that opt-out.
 const NO_ATTRIBUTION_PREFIX =
   "Do not add any AI attribution, 'Generated with Codebuff' line, or Co-Authored-By trailer to commit messages or replies.\n\n"
 
-function json(res, status, value) {
+function json(res: ServerResponse, status: number, value: unknown): void {
   if (res.destroyed) return
   const body = JSON.stringify(value)
   res.writeHead(status, {
@@ -34,28 +36,31 @@ function json(res, status, value) {
   res.end(body)
 }
 
-function keyMatches(presented, expected) {
+function keyMatches(presented: string, expected: string): boolean {
   if (!expected) return true
-  if (typeof presented !== "string" || !presented) return false
+  if (!presented) return false
   const a = crypto.createHash("sha256").update(presented).digest()
   const b = crypto.createHash("sha256").update(expected).digest()
   return crypto.timingSafeEqual(a, b)
 }
 
-function requestKey(req) {
+function requestKey(req: IncomingMessage): string {
   const auth = String(req.headers.authorization || "")
-  return auth.replace(/^Bearer\s+/i, "") || req.headers["x-api-key"] || ""
+  const bearer = auth.replace(/^Bearer\s+/i, "")
+  const alt = req.headers["x-api-key"]
+  return bearer || (typeof alt === "string" ? alt : "") || ""
 }
 
-function errorResult(error) {
-  const status = error?.status >= 400 && error?.status <= 599 ? error.status : 502
+function errorResult(error: unknown): { status: number; body: Record<string, unknown> } {
+  const e = error as { status?: number; message?: string; code?: string } | null
+  const status = e?.status && e.status >= 400 && e.status <= 599 ? e.status : 502
   return {
     status,
     body: {
       error: {
-        message: error?.message || "Freebuff bridge error",
+        message: e?.message || "Freebuff bridge error",
         type: "upstream_error",
-        code: error?.code || null,
+        code: e?.code || null,
       },
     },
   }
@@ -66,21 +71,21 @@ export async function createBridge({
   host = "127.0.0.1",
   apiKey = crypto.randomBytes(24).toString("hex"),
   log = () => {},
-} = {}) {
-  let client = null
-  let credentialToken = null
-  let cachedSnapshot = null
+}: BridgeOptions = {}): Promise<BridgeHandle> {
+  let client: FreebuffClient | null = null
+  let credentialToken: string | null = null
+  let cachedSnapshot: Awaited<ReturnType<FreebuffClient["snapshot"]>> | null = null
   let cachedAt = 0
-  let mutex = Promise.resolve()
-  let last = null
+  let mutex: Promise<unknown> = Promise.resolve()
+  let last: Record<string, unknown> | null = null
 
-  function locked(fn) {
-    const result = mutex.then(fn, fn)
+  function locked<T>(fn: () => Promise<T> | T): Promise<T> {
+    const result = mutex.then(fn, fn) as Promise<T>
     mutex = result.then(() => {}, () => {})
     return result
   }
 
-  function currentClient() {
+  function currentClient(): FreebuffClient | null {
     const credential = loadCredentials()
     if (!credential) return null
     if (!client || credentialToken !== credential.authToken) {
@@ -92,7 +97,7 @@ export async function createBridge({
     return client
   }
 
-  async function snapshot({ force = false } = {}) {
+  async function snapshot({ force = false } = {}): Promise<Awaited<ReturnType<FreebuffClient["snapshot"]>>> {
     const instance = currentClient()
     if (!instance) throw new Error("Freebuff is not signed in. Run `freebuff login` first.")
     if (!force && cachedSnapshot && Date.now() - cachedAt < 5 * 60_000) return cachedSnapshot
@@ -101,23 +106,27 @@ export async function createBridge({
     return cachedSnapshot
   }
 
-  async function modelsForClient() {
+  async function modelsForClient(): Promise<FreebuffModel[]> {
     try {
       return (await snapshot()).models
     } catch (error) {
-      log("catalog", error?.message || String(error))
+      const e = error as { message?: string } | null
+      log("catalog", e?.message || String(error))
       return FALLBACK_MODELS.map((model) => ({ ...model }))
     }
   }
 
-  async function resolveModel(body) {
-    const requested = String(body?.model || "").trim()
+  async function resolveModel(body: Record<string, unknown>): Promise<{
+    model: FreebuffModel | null
+    models: FreebuffModel[]
+  }> {
+    const requested = String(body.model || "").trim()
     let models = await modelsForClient()
-    let model = client?.modelFrom(requested, models)
+    let model = client?.modelFrom(requested, models) ?? null
     if (!model && requested) {
       try {
         models = (await snapshot({ force: true })).models
-        model = client?.modelFrom(requested, models)
+        model = client?.modelFrom(requested, models) ?? null
       } catch { /* use the first result */ }
     }
     if (!model && requested) {
@@ -127,28 +136,32 @@ export async function createBridge({
     return { model, models }
   }
 
-  async function handleChat(req, res, body) {
+  async function handleChat(req: IncomingMessage, res: ServerResponse, body: Record<string, unknown>): Promise<void> {
     const instance = currentClient()
     if (!instance) {
-      return json(res, 401, { error: { message: "Freebuff is not signed in. Run `freebuff login` first.", type: "auth" } })
+      json(res, 401, { error: { message: "Freebuff is not signed in. Run `freebuff login` first.", type: "auth" } })
+      return
     }
     if (!Array.isArray(body.messages)) {
-      return json(res, 400, { error: { message: "messages must be an array", type: "invalid_request_error" } })
+      json(res, 400, { error: { message: "messages must be an array", type: "invalid_request_error" } })
+      return
     }
 
     const { model, models } = await resolveModel(body)
     if (!model) {
-      return json(res, 400, {
+      json(res, 400, {
         error: {
           message: `Unknown model "${body.model}". Available: ${models.map((entry) => entry.id).join(", ")}`,
           type: "invalid_request_error",
         },
       })
+      return
     }
 
     const prompt = promptFromMessages(body.messages)
     if (!prompt) {
-      return json(res, 400, { error: { message: "messages contained no text", type: "invalid_request_error" } })
+      json(res, 400, { error: { message: "messages contained no text", type: "invalid_request_error" } })
+      return
     }
 
     // Default: no Codebuff/AI attribution. Set FREEBUFF_NO_ATTRIBUTION=0 to
@@ -163,13 +176,15 @@ export async function createBridge({
         modelKey: model.key || model.id,
         cwd: process.env.FREEBUFF_CLI_CWD || DEFAULT_CLI_CWD,
         timeoutMs: Number(process.env.FREEBUFF_CLI_TIMEOUT_MS) || 180_000,
-        log,
+        log: log as LogFn,
       }))
       last = { model: model.id, at: new Date().toISOString(), ok: true }
     } catch (error) {
-      last = { model: model.id, at: new Date().toISOString(), ok: false, error: error?.message }
+      const e = error as { message?: string } | null
+      last = { model: model.id, at: new Date().toISOString(), ok: false, error: e?.message }
       const result = errorResult(error)
-      return json(res, result.status, result.body)
+      json(res, result.status, result.body)
+      return
     }
 
     const parsed = { text, reasoning: "", toolCalls: [], finishReason: "stop", usage: null }
@@ -184,16 +199,17 @@ export async function createBridge({
       writeSSE(res, parsed, model.id)
       return
     }
-    return json(res, 200, buildCompletion(parsed, model.id))
+    json(res, 200, buildCompletion(parsed, model.id))
   }
 
-  const server = http.createServer(async (req, res) => {
+  const server = http.createServer(async (req: IncomingMessage, res: ServerResponse) => {
     res.on("error", () => {})
-    let url
+    let url: URL
     try {
-      url = new URL(req.url, `http://${req.headers.host || "127.0.0.1"}`)
+      url = new URL(req.url || "/", `http://${req.headers.host || "127.0.0.1"}`)
     } catch {
-      return json(res, 400, { error: { message: "invalid URL" } })
+      json(res, 400, { error: { message: "invalid URL" } })
+      return
     }
     const path = url.pathname.replace(/\/+$/, "") || "/"
 
@@ -203,22 +219,24 @@ export async function createBridge({
         "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
         "Access-Control-Allow-Headers": "Authorization, Content-Type, x-api-key",
       })
-      return res.end()
+      res.end()
+      return
     }
 
     try {
       if (req.method === "GET" && path === "/") {
-        return json(res, 200, {
+        json(res, 200, {
           name: "freebuff-opencode-bridge",
           version: VERSION,
           chat: "official-cli",
           endpoints: ["GET /v1/models", "POST /v1/chat/completions", "GET /health"],
         })
+        return
       }
 
       if (req.method === "GET" && path === "/health") {
         const credential = loadCredentials()
-        return json(res, 200, {
+        json(res, 200, {
           ok: !!credential,
           loggedIn: !!credential,
           account: credential?.email || credential?.id || null,
@@ -227,16 +245,18 @@ export async function createBridge({
           last,
           version: VERSION,
         })
+        return
       }
 
       const protectedRoute = req.method === "POST" && (path === "/v1/chat/completions" || path === "/chat/completions")
       if (protectedRoute && !keyMatches(requestKey(req), apiKey)) {
-        return json(res, 401, { error: { message: "invalid bridge API key", type: "auth" } })
+        json(res, 401, { error: { message: "invalid bridge API key", type: "auth" } })
+        return
       }
 
       if (req.method === "GET" && (path === "/v1/models" || path === "/models")) {
         const models = await modelsForClient()
-        return json(res, 200, {
+        json(res, 200, {
           object: "list",
           data: models.map((model) => ({
             id: model.id,
@@ -247,12 +267,14 @@ export async function createBridge({
             key: model.key,
           })),
         })
+        return
       }
 
       // Kept for clients that probe or clean up a session. The official CLI
       // owns its own session lifecycle, so this is intentionally a no-op.
       if (req.method === "DELETE" && (path === "/v1/session" || path === "/session")) {
-        return json(res, 200, { released: true })
+        json(res, 200, { released: true })
+        return
       }
 
       if (req.method === "POST" && (path === "/v1/chat/completions" || path === "/chat/completions")) {
@@ -260,26 +282,30 @@ export async function createBridge({
         for await (const chunk of req) {
           raw += chunk
           if (Buffer.byteLength(raw) > 32 * 1024 * 1024) {
-            return json(res, 413, { error: { message: "request body too large", type: "invalid_request_error" } })
+            json(res, 413, { error: { message: "request body too large", type: "invalid_request_error" } })
+            return
           }
         }
         const body = parseBody(raw)
         if (body === null) {
-          return json(res, 400, { error: { message: "invalid JSON body", type: "invalid_request_error" } })
+          json(res, 400, { error: { message: "invalid JSON body", type: "invalid_request_error" } })
+          return
         }
-        return await handleChat(req, res, body)
+        await handleChat(req, res, body)
+        return
       }
 
-      return json(res, 404, { error: { message: `No such endpoint: ${req.method} ${path}` } })
+      json(res, 404, { error: { message: `No such endpoint: ${req.method} ${path}` } })
     } catch (error) {
-      log("request", error?.stack || String(error))
+      const e = error as { stack?: string } | null
+      log("request", e?.stack || String(error))
       const result = errorResult(error)
-      if (!res.headersSent) return json(res, result.status, result.body)
-      res.end()
+      if (!res.headersSent) json(res, result.status, result.body)
+      else res.end()
     }
   })
 
-  await new Promise((resolve, reject) => {
+  await new Promise<void>((resolve, reject) => {
     server.once("error", reject)
     server.listen(port, host, resolve)
   })
@@ -289,7 +315,7 @@ export async function createBridge({
     apiKey,
     address: () => server.address(),
     async close() {
-      await new Promise((resolve) => server.close(resolve))
+      await new Promise<void>((resolve) => server.close(() => resolve()))
     },
   }
 }

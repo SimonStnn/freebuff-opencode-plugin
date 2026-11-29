@@ -3,42 +3,58 @@
 // Freebuff free mode only works through the official CLI/Desktop apps, so this
 // module deliberately does not implement chat, admission, or agent-run calls.
 // It only reads the public model catalog and session summary so OpenCode can
-// show the installed Freebuff models. Chat requests are handled by src/cli.js.
+// show the installed Freebuff models. Chat requests are handled by src/cli.ts.
 
 import crypto from "node:crypto"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { normalizeName, slug } from "./util.js"
+import { normalizeName, slug } from "./util"
+import type { CallOptions, CallResult, CatalogSnapshot, Credential, FreebuffClient, FreebuffModel } from "./types"
 
 const CLIENT_VERSION = "0.2.38"
 const USER_AGENT =
   "ai-sdk/openai-compatible/0.0.0-test/codebuff ai-sdk/provider-utils/3.0.25 runtime/browser"
 
-export function apiBase() {
+interface DeviceRecord {
+  version: number
+  publicKey: string
+  privateKey: string
+  registrations: Record<string, string>
+}
+
+export function apiBase(): string {
   return (process.env.FREEBUFF_API_BASE || process.env.FREEBUFF_HOST || "https://www.codebuff.com").replace(/\/+$/, "")
 }
 
-function configDir() {
+function configDir(): string {
   return process.env.FREEBUFF_CONFIG_DIR || path.join(os.homedir(), ".config", "manicode")
 }
 
-function b64url(buffer) {
+function b64url(buffer: Uint8Array | Buffer): string {
   return Buffer.from(buffer).toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")
 }
 
-function sha256hex(value) {
-  return crypto.createHash("sha256").update(value ?? "").digest("hex")
+function sha256hex(value: unknown): string {
+  return crypto.createHash("sha256").update(String(value ?? "")).digest("hex")
 }
 
-function errorFrom(res, json, text) {
+function errorFrom(res: Response, json: Record<string, unknown> | null, text: string): FreebuffError {
   const code = json?.status || json?.error || json?.code || ""
   const message = json?.message || json?.error || (typeof text === "string" ? text.slice(0, 300) : "") || `HTTP ${res.status}`
-  return new FreebuffError(message, { status: res.status, code, body: json ?? text?.slice(0, 500) })
+  return new FreebuffError(String(message), {
+    status: res.status,
+    code: String(code),
+    body: json ?? text?.slice(0, 500),
+  })
 }
 
 export class FreebuffError extends Error {
-  constructor(message, { status = 0, code = "", body = null } = {}) {
+  readonly status: number
+  readonly code: string
+  readonly body: unknown
+
+  constructor(message: string, { status = 0, code = "", body = null }: { status?: number; code?: string; body?: unknown } = {}) {
     super(message)
     this.name = "FreebuffError"
     this.status = status
@@ -47,7 +63,7 @@ export class FreebuffError extends Error {
   }
 }
 
-export function loadCredentials() {
+export function loadCredentials(): Credential | null {
   const fromEnv = process.env.FREEBUFF_AUTH_TOKEN
   if (fromEnv) {
     return {
@@ -61,27 +77,36 @@ export function loadCredentials() {
 
   const file = path.join(configDir(), "credentials.json")
   try {
-    const raw = JSON.parse(fs.readFileSync(file, "utf8"))?.default
-    if (!raw?.authToken) return null
+    const parsed: unknown = JSON.parse(fs.readFileSync(file, "utf8"))
+    const raw = (parsed as { default?: Record<string, unknown> } | null)?.default
+    if (!raw || typeof raw.authToken !== "string" || !raw.authToken) return null
     try { fs.chmodSync(file, 0o600) } catch { /* best effort */ }
-    return { ...raw, source: file }
+    return {
+      authToken: raw.authToken,
+      id: typeof raw.id === "string" ? raw.id : "",
+      email: typeof raw.email === "string" ? raw.email : "",
+      name: typeof raw.name === "string" ? raw.name : "",
+      source: file,
+    }
   } catch {
     return null
   }
 }
 
-function loadDeviceRecord() {
+function loadDeviceRecord(): DeviceRecord | null {
   const file = path.join(configDir(), "device-key.json")
   try {
-    const record = JSON.parse(fs.readFileSync(file, "utf8"))
-    if (!record?.privateKey) return null
-    return { ...record, registrations: { ...(record.registrations || {}) } }
+    const record: unknown = JSON.parse(fs.readFileSync(file, "utf8"))
+    if (!record || typeof record !== "object") return null
+    const raw = record as Partial<DeviceRecord>
+    if (!raw.privateKey) return null
+    return { ...raw, registrations: { ...(raw.registrations || {}) } } as DeviceRecord
   } catch {
     return null
   }
 }
 
-function generateDeviceRecord() {
+function generateDeviceRecord(): DeviceRecord {
   const { publicKey, privateKey } = crypto.generateKeyPairSync("ed25519")
   return {
     version: 1,
@@ -91,7 +116,14 @@ function generateDeviceRecord() {
   }
 }
 
-function signHeaders({ privateKey, keyId, method, pathname, bodyText, fetchId }) {
+function signHeaders({ privateKey, keyId, method, pathname, bodyText, fetchId }: {
+  privateKey?: string
+  keyId?: string
+  method: string
+  pathname: string
+  bodyText: string | null
+  fetchId: string
+}): Record<string, string> {
   if (!privateKey || !keyId) return {}
   const timestamp = String(Date.now())
   const payload = [
@@ -118,16 +150,17 @@ function signHeaders({ privateKey, keyId, method, pathname, bodyText, fetchId })
  * Create a client bound to the credentials found at creation time.
  * Token changes on disk are picked up on the next client creation.
  */
-export function createFreebuffClient(credential = loadCredentials()) {
+export function createFreebuffClient(credential: Credential | null = loadCredentials()): FreebuffClient {
   if (!credential?.authToken) throw new Error("Freebuff is not signed in. Run `freebuff login` first.")
+  const authToken = credential.authToken
   const host = apiBase()
   const scope = `${host} user:${credential.id || ""}`
   const device = loadDeviceRecord() || generateDeviceRecord()
   let fetchId = ""
   let deviceKeyId = device.registrations?.[scope] || ""
-  let deviceRegistration = null
+  let deviceRegistration: Promise<string> | null = null
 
-  async function registerDevice() {
+  async function registerDevice(): Promise<string> {
     if (deviceKeyId) return deviceKeyId
     if (deviceRegistration) return deviceRegistration
     deviceRegistration = (async () => {
@@ -135,7 +168,7 @@ export function createFreebuffClient(credential = loadCredentials()) {
         const res = await fetch(`${host}/api/v1/freebuff/device-keys`, {
           method: "POST",
           headers: {
-            Authorization: `Bearer ${credential.authToken}`,
+            Authorization: `Bearer ${authToken}`,
             "Content-Type": "application/json",
             "User-Agent": USER_AGENT,
           },
@@ -143,9 +176,9 @@ export function createFreebuffClient(credential = loadCredentials()) {
           signal: AbortSignal.timeout(15_000),
         })
         const text = await res.text()
-        const json = text ? JSON.parse(text) : null
+        const json: Record<string, unknown> | null = text ? JSON.parse(text) as Record<string, unknown> : null
         if (res.ok && json?.keyId) {
-          deviceKeyId = json.keyId
+          deviceKeyId = String(json.keyId)
           device.registrations[scope] = deviceKeyId
           return deviceKeyId
         }
@@ -157,11 +190,11 @@ export function createFreebuffClient(credential = loadCredentials()) {
     return deviceRegistration
   }
 
-  async function call(pathname, { method = "GET", body = null, extra = {}, timeoutMs = 120_000 } = {}) {
+  async function call(pathname: string, { method = "GET", body = null, extra = {}, timeoutMs = 120_000 }: CallOptions = {}): Promise<CallResult> {
     const bodyText = body == null ? null : typeof body === "string" ? body : JSON.stringify(body)
     const keyId = await registerDevice()
-    const headers = {
-      Authorization: `Bearer ${credential.authToken}`,
+    const headers: Record<string, string> = {
+      Authorization: `Bearer ${authToken}`,
       "User-Agent": USER_AGENT,
       "x-freebuff-client-version": CLIENT_VERSION,
       "x-freebuff-catalog-protocol": "1",
@@ -186,52 +219,59 @@ export function createFreebuffClient(credential = loadCredentials()) {
       signal: AbortSignal.timeout(timeoutMs),
     })
     const text = await res.text()
-    let json = null
-    try { json = text ? JSON.parse(text) : null } catch { /* non-JSON */ }
+    let json: Record<string, unknown> | null = null
+    try { json = text ? JSON.parse(text) as Record<string, unknown> : null } catch { /* non-JSON */ }
     if (!res.ok) throw errorFrom(res, json, text)
     return { status: res.status, ok: res.ok, json, text, headers: res.headers }
   }
 
-  async function snapshot() {
+  async function snapshot(): Promise<CatalogSnapshot> {
     const catalog = await call("/api/v1/freebuff/models")
-    fetchId = catalog.json?.fetchId || fetchId
+    fetchId = typeof catalog.json?.fetchId === "string" ? catalog.json.fetchId : fetchId
     const session = await call("/api/v1/freebuff/session", {
       extra: { "x-freebuff-include-unused-rate-limits": "1" },
     })
-    const prices = session.json?.freebucks?.prices || {}
-    const seen = new Map()
-    const models = (catalog.json?.rows || [])
-      .filter((row) => row?.key && row?.handle)
+    const freebucks = (session.json?.freebucks ?? {}) as Record<string, unknown>
+    const prices = (freebucks.prices ?? {}) as Record<string, number>
+    const seen = new Set<string>()
+    const rows = Array.isArray(catalog.json?.rows) ? catalog.json.rows as Array<Record<string, unknown>> : []
+    const models: FreebuffModel[] = rows
+      .filter((row) => row && typeof row.key === "string" && typeof row.handle === "string")
       .map((row) => {
-        const name = row.displayName || row.name || row.key
-        let id = slug(name) || slug(row.key)
-        if (seen.has(id)) id = `${id}-${row.key.replace(/^m-/, "")}`
-        seen.set(id, true)
+        const key = row.key as string
+        const handle = row.handle as string
+        const name = String(row.displayName || row.name || key)
+        let id = slug(name) || slug(key)
+        if (seen.has(id)) id = `${id}-${key.replace(/^m-/, "")}`
+        seen.add(id)
+        const placement = (row.placement ?? {}) as Record<string, unknown>
         return {
           id,
-          key: row.key,
-          handle: row.handle,
+          key,
+          handle,
           name,
-          price: prices[row.key] ?? null,
-          access: row.access || "open",
+          price: typeof prices[key] === "number" ? prices[key] : null,
+          access: typeof row.access === "string" ? row.access : "open",
           locked: row.access === "locked",
-          contextWindow: row.contextWindow || 200_000,
+          contextWindow: typeof row.contextWindow === "number" ? row.contextWindow : 200_000,
           multimodal: !!row.multimodal,
-          section: row.placement?.section || "",
+          section: typeof placement.section === "string" ? placement.section : "",
         }
       })
 
     return {
       models,
       fetchId,
-      balance: session.json?.freebucks?.balance ?? 0,
-      daily: session.json?.freebucks?.daily ?? null,
-      status: session.json?.status || "none",
-      lockedModelIds: session.json?.freebucks?.planRequiredModelIds || [],
+      balance: typeof freebucks.balance === "number" ? freebucks.balance : 0,
+      daily: freebucks.daily ?? null,
+      status: typeof session.json?.status === "string" ? session.json.status : "none",
+      lockedModelIds: Array.isArray(freebucks.planRequiredModelIds)
+        ? freebucks.planRequiredModelIds as string[]
+        : [],
     }
   }
 
-  function modelFrom(requestedModel, models) {
+  function modelFrom(requestedModel: string | null | undefined, models: FreebuffModel[]): FreebuffModel | null {
     const requested = String(requestedModel ?? "").trim()
     if (!requested) return models[0] || null
     const normalized = normalizeName(requested)

@@ -7,6 +7,7 @@
 import { spawn } from "node:child_process"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
+import type { LogFn } from "./types"
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const HELPER = path.resolve(HERE, "..", "scripts", "freebuff-cli.py")
@@ -16,13 +17,27 @@ const HELPER = path.resolve(HERE, "..", "scripts", "freebuff-cli.py")
 // large cwd can make the CLI take minutes to become ready.
 export const DEFAULT_CLI_CWD = path.resolve(HERE, "..")
 
+interface AskOptions {
+  prompt?: string
+  modelKey?: string
+  cwd?: string
+  timeoutMs?: number
+  log?: LogFn
+}
+
+interface HelperResult {
+  ok?: boolean
+  text?: string
+  error?: string
+}
+
 export function askOfficialCLI({
   prompt,
   modelKey,
   cwd = DEFAULT_CLI_CWD,
   timeoutMs = 180_000,
   log = () => {},
-} = {}) {
+}: AskOptions = {}): Promise<string> {
   if (!prompt || !modelKey) return Promise.reject(new Error("prompt and modelKey are required"))
 
   const args = [
@@ -43,10 +58,10 @@ export function askOfficialCLI({
 
     child.stdout.setEncoding("utf8")
     child.stderr.setEncoding("utf8")
-    child.stdout.on("data", (chunk) => { stdout += chunk })
-    child.stderr.on("data", (chunk) => { stderr += chunk })
+    child.stdout.on("data", (chunk: string) => { stdout += chunk })
+    child.stderr.on("data", (chunk: string) => { stderr += chunk })
 
-    child.on("error", (error) => {
+    child.on("error", (error: Error) => {
       reject(new Error(`could not start Freebuff CLI helper: ${error.message}`))
     })
 
@@ -56,9 +71,9 @@ export function askOfficialCLI({
         log("cli", stderr.trim() || "CLI helper returned no output")
         return reject(new Error("Freebuff CLI helper returned no output"))
       }
-      let result
+      let result: HelperResult
       try {
-        result = JSON.parse(trimmed)
+        result = JSON.parse(trimmed) as HelperResult
       } catch {
         log("cli", `invalid helper output: ${trimmed.slice(0, 500)}`)
         return reject(new Error("Freebuff CLI helper returned invalid output"))

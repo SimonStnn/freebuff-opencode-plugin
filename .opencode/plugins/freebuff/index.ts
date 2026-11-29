@@ -2,17 +2,46 @@
 // models as a normal OpenAI-compatible provider.
 
 import crypto from "node:crypto"
-import { createBridge } from "../../../src/bridge.js"
-import { FALLBACK_MODELS } from "../../../src/models.js"
-import { contentToText } from "../../../src/util.js"
+import { createBridge } from "../../../src/bridge"
+import { FALLBACK_MODELS } from "../../../src/models"
+import { contentToText } from "../../../src/util"
+import type { BridgeHandle, ChatMessage, FreebuffModel } from "../../../src/types"
+
+interface ProviderEditor {
+  get: (id: string) => unknown
+  add: (value: unknown) => void
+}
+
+interface TitleEvent {
+  model?: { providerID?: string }
+  messages?: ChatMessage[]
+  result?: string
+}
+
+interface PluginContext {
+  provider: {
+    transform: (editor: (editor: ProviderEditor) => void | Promise<void>) => Promise<unknown>
+    reload: () => Promise<unknown>
+  }
+  session: {
+    hook: (name: string, handler: (event: TitleEvent) => void) => Promise<unknown>
+  }
+}
+
+interface PluginState {
+  generation: string
+  users: number
+  ready: Promise<BridgeHandle> | null
+}
 
 // The plugin can be loaded globally and, inside this repo, locally too. Share
 // one bridge across all instances in the same OpenCode server process. The
 // generation makes a hot-reloaded module ignore state left by the old module.
 const STATE = Symbol.for("freebuff.opencode.state")
 const GENERATION = crypto.randomBytes(8).toString("hex")
+const globalState = globalThis as unknown as Record<symbol, PluginState | undefined>
 
-function toModel(model, fallback = {}) {
+function toModel(model: FreebuffModel, fallback: Partial<FreebuffModel> = {}): Record<string, unknown> {
   return {
     id: model.id,
     modelID: model.key,
@@ -37,8 +66,8 @@ function toModel(model, fallback = {}) {
 
 // Title generation would otherwise launch a whole Freebuff CLI session just to
 // name a chat. Derive it locally from the first user message instead.
-function localTitle(messages) {
-  const user = [...(Array.isArray(messages) ? messages : [])]
+function localTitle(messages: unknown): string {
+  const user = [...(Array.isArray(messages) ? messages as ChatMessage[] : [])]
     .reverse()
     .find((message) => message?.role === "user")
   const raw = contentToText(user?.content)
@@ -47,7 +76,7 @@ function localTitle(messages) {
   return text.slice(0, 60) || "New session"
 }
 
-async function register(ctx) {
+async function register(ctx: PluginContext): Promise<BridgeHandle> {
   const apiKey = crypto.randomBytes(24).toString("hex")
   const bridge = await createBridge({
     port: 0,
@@ -55,7 +84,8 @@ async function register(ctx) {
     apiKey,
     log: (kind, message) => console.error(`[freebuff:${kind}] ${message}`),
   })
-  const { port } = bridge.address()
+  const address = bridge.address()
+  const port = typeof address === "object" && address ? address.port : 0
 
   const info = {
     id: "freebuff",
@@ -88,7 +118,7 @@ async function register(ctx) {
         signal: AbortSignal.timeout(10_000),
       })
       if (!response.ok) return
-      const listed = await response.json()
+      const listed = await response.json() as { data?: FreebuffModel[] }
       if (!Array.isArray(listed.data) || !listed.data.length) return
       const next = listed.data.map((model) => toModel(model, fallbackByKey.get(model.key)))
       const unchanged =
@@ -108,7 +138,7 @@ async function register(ctx) {
 
 export default {
   id: "freebuff",
-  async setup(ctx) {
+  async setup(ctx: PluginContext): Promise<() => Promise<void> | void> {
     // This hook is per plugin instance/location, so register it every time.
     // It avoids a slow official-CLI round trip just to name a session.
     try {
@@ -120,28 +150,28 @@ export default {
       // Older plugin contexts may not expose session hooks; chat still works.
     }
 
-    let state = globalThis[STATE]
+    let state = globalState[STATE]
     if (!state || state.generation !== GENERATION) {
       state = { generation: GENERATION, users: 0, ready: null }
-      globalThis[STATE] = state
+      globalState[STATE] = state
     }
     state.users += 1
 
     if (!state.ready) state.ready = register(ctx)
 
-    let bridge
+    let bridge: BridgeHandle
     try {
       bridge = await state.ready
     } catch (error) {
       state.users -= 1
-      if (globalThis[STATE] === state && state.users === 0) delete globalThis[STATE]
+      if (globalState[STATE] === state && state.users === 0) delete globalState[STATE]
       throw error
     }
 
     return () => {
       state.users -= 1
-      if (globalThis[STATE] === state && state.users === 0) {
-        delete globalThis[STATE]
+      if (globalState[STATE] === state && state.users === 0) {
+        delete globalState[STATE]
         return bridge.close()
       }
     }
