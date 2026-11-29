@@ -1,7 +1,13 @@
 import assert from "node:assert/strict"
+import fs from "node:fs"
+import path from "node:path"
 import test from "node:test"
+import { fileURLToPath } from "node:url"
+import { createBridge } from "../src/bridge"
 import { FALLBACK_MODELS } from "../src/models"
 import { buildCompletion, parseSSE, promptFromMessages, slug } from "../src/util"
+
+const FAKE_HELPER = fileURLToPath(new URL("./fixtures/fake-cli.py", import.meta.url))
 
 test("model ids are stable, unique OpenCode ids", () => {
   const ids = FALLBACK_MODELS.map((model) => model.id)
@@ -51,4 +57,82 @@ test("SSE is aggregated into an OpenAI completion", () => {
 test("slug creates readable model ids", () => {
   assert.equal(slug("Claude Haiku 5.5 · 100k context"), "claude-haiku-5-5-100k-context")
   assert.equal(slug("DeepSeek V4.1 Flash"), "deepseek-v4-1-flash")
+})
+
+test("one OpenCode session reuses the same Freebuff conversation", async () => {
+  const previous = {
+    token: process.env.FREEBUFF_AUTH_TOKEN,
+    apiBase: process.env.FREEBUFF_API_BASE,
+    configDir: process.env.FREEBUFF_CONFIG_DIR,
+    python: process.env.FREEBUFF_PYTHON,
+    argsFile: process.env.FAKE_CLI_ARGS_FILE,
+  }
+  const directory = path.join("/tmp/opencode", `freebuff-session-${process.pid}`)
+  const argsFile = path.join(directory, "args.json")
+  const mapFile = path.join(directory, ".freebuff-opencode-sessions.json")
+  fs.mkdirSync(directory, { recursive: true })
+
+  process.env.FREEBUFF_AUTH_TOKEN = "test-token"
+  process.env.FREEBUFF_API_BASE = "http://127.0.0.1:1"
+  process.env.FREEBUFF_CONFIG_DIR = directory
+  process.env.FREEBUFF_PYTHON = FAKE_HELPER
+  process.env.FAKE_CLI_ARGS_FILE = argsFile
+
+  const bridge = await createBridge({ apiKey: "test-key", log: () => {} })
+  try {
+    const address = bridge.address()
+    assert.ok(address && typeof address === "object")
+    const url = `http://127.0.0.1:${address.port}/v1/chat/completions`
+    const post = (text: string, extra: Record<string, string> = {}) => fetch(url, {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer test-key",
+        "Content-Type": "application/json",
+        ...extra,
+      },
+      body: JSON.stringify({
+        model: FALLBACK_MODELS[0].id,
+        stream: false,
+        messages: [{ role: "user", content: text }],
+      }),
+    })
+
+    const first = await post("First message", {
+      "x-freebuff-kind": "primary",
+      "x-freebuff-session": "session-1",
+    })
+    assert.equal(first.status, 200)
+    const saved = JSON.parse(fs.readFileSync(mapFile, "utf8")) as Record<string, string>
+    assert.equal(saved["session-1"], "test-conversation")
+
+    const second = await post("Follow-up message", {
+      "x-freebuff-kind": "primary",
+      "x-freebuff-session": "session-1",
+    })
+    assert.equal(second.status, 200)
+    const args = JSON.parse(fs.readFileSync(argsFile, "utf8")) as string[]
+    const flag = args.indexOf("--continue")
+    assert.ok(flag >= 0)
+    assert.equal(args[flag + 1], "test-conversation")
+
+    fs.rmSync(argsFile, { force: true })
+    const auxiliary = await post("Title this", {
+      "x-freebuff-kind": "title",
+      "x-freebuff-session": "session-1",
+    })
+    assert.equal(auxiliary.status, 400)
+    assert.equal(fs.existsSync(argsFile), false)
+  } finally {
+    await bridge.close()
+    const restore = (key: string, value: string | undefined) => {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+    restore("FREEBUFF_AUTH_TOKEN", previous.token)
+    restore("FREEBUFF_API_BASE", previous.apiBase)
+    restore("FREEBUFF_CONFIG_DIR", previous.configDir)
+    restore("FREEBUFF_PYTHON", previous.python)
+    restore("FAKE_CLI_ARGS_FILE", previous.argsFile)
+    fs.rmSync(directory, { recursive: true, force: true })
+  }
 })

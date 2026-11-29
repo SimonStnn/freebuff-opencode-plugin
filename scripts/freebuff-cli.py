@@ -116,6 +116,7 @@ def parse_args():
     parser.add_argument("--model-key", required=True)
     parser.add_argument("--cwd", required=True)
     parser.add_argument("--timeout", type=int, default=180000)
+    parser.add_argument("--continue", dest="conversation_id", default="")
     return parser.parse_args()
 
 
@@ -147,11 +148,29 @@ def main():
         if projects.exists():
             baseline = {str(path) for path in projects.glob("*/chats/*/chat-messages.json")}
 
+        # A continued chat is updated in place, so it must not be treated as a
+        # pre-existing conversation to skip. If the id is stale, fall back to a
+        # fresh chat and report the new id in the result.
+        active_conversation = args.conversation_id
+        target = None
+        if active_conversation:
+            matches = list(projects.glob(f"*/chats/{active_conversation}/chat-messages.json")) if projects.exists() else []
+            if matches:
+                target = str(matches[0])
+                baseline.discard(target)
+                debug(f"continuing Freebuff chat {active_conversation}")
+            else:
+                debug(f"Freebuff chat {active_conversation} not found; starting a new chat")
+                active_conversation = ""
+
         master, slave = pty.openpty()
         env = os.environ.copy()
         env["TERM"] = "xterm-256color"
+        command = [cli, "--cwd", args.cwd, "--trust-agents"]
+        if active_conversation:
+            command += ["--continue", active_conversation]
         process = subprocess.Popen(
-            [cli, "--cwd", args.cwd, "--trust-agents"],
+            command,
             stdin=slave,
             stdout=slave,
             stderr=slave,
@@ -195,7 +214,12 @@ def main():
             while time.time() < min(started + 30, deadline):
                 pump(0.2)
                 lower = bytes(raw[-200000:]).lower()
-                if b"coding task" in lower or b"enter a" in lower:
+                if (
+                    b"coding task" in lower
+                    or b"current task" in lower
+                    or b"enter a" in lower
+                    or b"session active" in lower
+                ):
                     break
             pump(0.5)
             debug(f"cli ready after {time.time() - started:.1f}s")
@@ -206,9 +230,15 @@ def main():
                 pump(0.25)
                 if not projects.exists():
                     continue
-                for path in sorted(projects.glob("*/chats/*/chat-messages.json")):
-                    if str(path) in baseline:
-                        continue
+                candidates = (
+                    [Path(target)]
+                    if target
+                    else [
+                        path for path in sorted(projects.glob("*/chats/*/chat-messages.json"))
+                        if str(path) not in baseline
+                    ]
+                )
+                for path in candidates:
                     try:
                         messages = json.loads(path.read_text())
                     except Exception:
@@ -260,6 +290,7 @@ def main():
                                 if isinstance(block, dict) and block.get("type") == "text"
                             ).strip()
                         if answer:
+                            active_conversation = active_conversation or path.parent.name
                             debug(f"answer found in {path}")
                             break
                     if answer:
@@ -295,6 +326,7 @@ def main():
             "ok": bool(answer),
             "text": answer,
             "error": error,
+            "conversationId": active_conversation,
             "exitCode": process.returncode,
         })
 

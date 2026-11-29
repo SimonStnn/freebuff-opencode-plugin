@@ -49,11 +49,19 @@ flowchart LR
 ```
 
 A real CLI session is opened only when a request contains an actual user
-prompt. Model listing, health checks, capability probes and session titles never
-start the CLI, because Freebuff sessions are limited. For a real prompt the
-bridge briefly opens the CLI in a private PTY, temporarily selects the requested
-model in the CLI settings, and then restores the previous settings. Requests are
-serialized, so the bridge never races itself.
+prompt. Model listing, health checks, capability probes, compaction, title
+generation and transient generates never start the CLI, because Freebuff
+sessions are limited. For a real prompt the bridge briefly opens the CLI in a
+private PTY, temporarily selects the requested model in the CLI settings, and
+then restores the previous settings. Requests are serialized, so the bridge
+never races itself.
+
+The plugin tags real turns with their OpenCode session ID. The first prompt in
+a session creates a Freebuff chat; later prompts in that same OpenCode session
+resume the chat with `freebuff --continue`, so the model keeps its own context
+there. The session-to-chat mapping is stored outside the repo in the CLI config
+directory (`.freebuff-opencode-sessions.json`), so it also survives an OpenCode
+service restart. A new OpenCode session starts a new Freebuff chat.
 
 While the CLI works, the bridge streams its own transcript back to OpenCode:
 
@@ -124,7 +132,9 @@ Start OpenCode and open `/models`:
 opencode
 ```
 
-Select any `freebuff/...` model. To check registration without opening the TUI:
+Select any `freebuff/...` model. Follow-up messages in that OpenCode session
+continue the same Freebuff chat, just like a native session. To check
+registration without opening the TUI:
 
 ```sh
 opencode models | grep '^freebuff/'
@@ -186,6 +196,10 @@ curl http://127.0.0.1:8787/v1/chat/completions \
   -H 'Content-Type: application/json' \
   -d '{"model":"solar-mini-4","stream":false,"messages":[{"role":"user","content":"Reply with exactly: OK"}]}'
 ```
+
+Standalone clients can opt into session continuity by sending a stable
+`x-freebuff-session` header. Requests marked `x-freebuff-kind: title`,
+`compaction` or `generate` are rejected without opening the CLI.
 
 ## Configuration
 

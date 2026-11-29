@@ -7,6 +7,8 @@
 import crypto from "node:crypto"
 import fs from "node:fs"
 import http from "node:http"
+import os from "node:os"
+import path from "node:path"
 import type { IncomingMessage, ServerResponse } from "node:http"
 import { askOfficialCLI, DEFAULT_CLI_CWD } from "./cli"
 import { createFreebuffClient, loadCredentials } from "./freebuff"
@@ -24,6 +26,30 @@ const VERSION = (JSON.parse(
 // unless it is told not to. This is the per-request form of that opt-out.
 const NO_ATTRIBUTION_PREFIX =
   "Do not add any AI attribution, 'Generated with Codebuff' line, or Co-Authored-By trailer to commit messages or replies.\n\n"
+
+// OpenCode session IDs are stable across restarts, but the bridge is not. Keep
+// the mapping to Freebuff chat IDs in the CLI config directory so a restarted
+// OpenCode service still continues the same Freebuff conversation.
+function sessionMapFile(): string {
+  return path.join(
+    process.env.FREEBUFF_CONFIG_DIR || path.join(os.homedir(), ".config", "manicode"),
+    ".freebuff-opencode-sessions.json",
+  )
+}
+
+function loadSessionMap(): Record<string, string> {
+  try {
+    const parsed: unknown = JSON.parse(fs.readFileSync(sessionMapFile(), "utf8"))
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {}
+    const result: Record<string, string> = {}
+    for (const [key, value] of Object.entries(parsed)) {
+      if (typeof value === "string" && value && /^[a-zA-Z0-9:._-]+$/.test(value)) result[key] = value
+    }
+    return result
+  } catch {
+    return {}
+  }
+}
 
 function json(res: ServerResponse, status: number, value: unknown): void {
   if (res.destroyed) return
@@ -78,6 +104,21 @@ export async function createBridge({
   let cachedAt = 0
   let mutex: Promise<unknown> = Promise.resolve()
   let last: Record<string, unknown> | null = null
+  const sessions = loadSessionMap()
+
+  function rememberConversation(sessionID: string, conversationId: string | undefined): void {
+    if (!sessionID || !conversationId || sessions[sessionID] === conversationId) return
+    sessions[sessionID] = conversationId
+    try {
+      const file = sessionMapFile()
+      fs.mkdirSync(path.dirname(file), { recursive: true })
+      const temporary = `${file}.${process.pid}.tmp`
+      fs.writeFileSync(temporary, `${JSON.stringify(sessions, null, 2)}\n`)
+      fs.renameSync(temporary, file)
+    } catch (error) {
+      log("sessions", `could not save session map: ${String(error)}`)
+    }
+  }
 
   function locked<T>(fn: () => Promise<T> | T): Promise<T> {
     const result = mutex.then(fn, fn) as Promise<T>
@@ -136,7 +177,7 @@ export async function createBridge({
     return { model, models }
   }
 
-  async function handleChat(_req: IncomingMessage, res: ServerResponse, body: Record<string, unknown>): Promise<void> {
+  async function handleChat(req: IncomingMessage, res: ServerResponse, body: Record<string, unknown>): Promise<void> {
     const instance = currentClient()
     if (!instance) {
       json(res, 401, { error: { message: "Freebuff is not signed in. Run `freebuff login` first.", type: "auth" } })
@@ -146,6 +187,15 @@ export async function createBridge({
       json(res, 400, { error: { message: "messages must be an array", type: "invalid_request_error" } })
       return
     }
+    // OpenCode labels title, compaction and generate calls. Those are not real
+    // turns and must never open a metered CLI session.
+    const requestKind = String(req.headers["x-freebuff-kind"] || "").trim()
+    if (requestKind && requestKind !== "primary") {
+      json(res, 400, { error: { message: `no CLI session for ${requestKind} requests`, type: "invalid_request_error" } })
+      return
+    }
+    const sessionID = String(req.headers["x-freebuff-session"] || "").trim()
+    const conversationId = sessionID ? sessions[sessionID] : undefined
     // No user message means no work for the model: never open a metered CLI
     // session for probes, health checks or title generation.
     if (!shouldRunCLI(body)) {
@@ -225,10 +275,17 @@ export async function createBridge({
         modelKey: model.key || model.id,
         cwd: process.env.FREEBUFF_CLI_CWD || DEFAULT_CLI_CWD,
         timeoutMs: Number(process.env.FREEBUFF_CLI_TIMEOUT_MS) || 180_000,
+        conversationId,
         log: log as LogFn,
         onEvent,
+        onResult: (result) => rememberConversation(sessionID, result.conversationId),
       }))
-      last = { model: model.id, at: new Date().toISOString(), ok: true }
+      last = {
+        model: model.id,
+        at: new Date().toISOString(),
+        ok: true,
+        ...(conversationId ? { continued: conversationId } : {}),
+      }
     } catch (error) {
       const e = error as { message?: string } | null
       last = { model: model.id, at: new Date().toISOString(), ok: false, error: e?.message }
