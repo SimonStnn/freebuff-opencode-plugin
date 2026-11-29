@@ -1,14 +1,43 @@
 {
-  "name": "freebuff-opencode-integration",
+  "name": "freebuff-opencode-plugin",
   "version": "1.0.0",
   "private": true,
+  "description": "Unofficial OpenCode plugin that adds your Freebuff models to the model picker, routed through the official Freebuff CLI.",
   "type": "module",
-  "description": "Freebuff models for OpenCode via a local OpenAI-compatible bridge",
-  "scripts": {
-    "start": "node bin/freebuff-bridge.js",
-    "test": "node --test test/*.test.js"
+  "license": "MIT",
+  "author": "Simon Stijnen",
+  "homepage": "https://github.com/SimonStnn/freebuff-opencode-plugin#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/SimonStnn/freebuff-opencode-plugin.git"
   },
+  "bugs": {
+    "url": "https://github.com/SimonStnn/freebuff-opencode-plugin/issues"
+  },
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "freebuff",
+    "codebuff",
+    "llm",
+    "openai-compatible",
+    "coding-agent"
+  ],
   "engines": {
     "node": ">=20"
+  },
+  "files": [
+    "bin/",
+    "src/",
+    "scripts/",
+    ".opencode/",
+    "opencode.jsonc",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "start": "node bin/freebuff-bridge.js",
+    "test": "node --test test/*.test.js",
+    "check": "node --check bin/freebuff-bridge.js && node --check .opencode/plugins/freebuff/index.js"
   }
 }
