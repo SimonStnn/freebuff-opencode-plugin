@@ -48,11 +48,19 @@ flowchart LR
   B -->|/v1/models| E[Freebuff catalog<br/>read-only]
 ```
 
-Each chat request briefly opens the real CLI in a private PTY, temporarily
-selects the requested model in the CLI settings, waits for the CLI's own
-transcript to contain the completed answer, and then restores the previous
-settings. Requests are serialized, so the bridge never races itself. Session
-titles are generated locally to avoid an extra CLI round trip.
+A real CLI session is opened only when a request contains an actual user
+prompt. Model listing, health checks, capability probes and session titles never
+start the CLI, because Freebuff sessions are limited. For a real prompt the
+bridge briefly opens the CLI in a private PTY, temporarily selects the requested
+model in the CLI settings, and then restores the previous settings. Requests are
+serialized, so the bridge never races itself.
+
+While the CLI works, the bridge streams its own transcript back to OpenCode:
+
+- `reasoning_content` carries the model's thinking and a line for every tool or
+  command it runs, so OpenCode shows what is happening;
+- `content` carries the user-facing answer as it is written, so it is clear
+  exactly when the model starts formulating the reply.
 
 No credentials, tokens, or device keys are stored in this repository. The bridge
 reads them from the official Freebuff CLI config, so `freebuff login` remains
@@ -245,6 +253,7 @@ by the labels in `.github/release.yml`.
 | Symptom | Fix |
 | --- | --- |
 | `Freebuff is not signed in` | Run `freebuff login`, then `freebuff doctor`. |
+| `Invalid API key` in the catalog log | Sign in again with `freebuff login`; the bridge reads the CLI's credentials from disk. |
 | No `freebuff/...` models in `/models` | Check the plugin path in `opencode.jsonc`; it must be the absolute path ending in `.opencode/plugins/freebuff`. |
 | Chat times out | Raise `FREEBUFF_CLI_TIMEOUT_MS`. First launches of the CLI are slow. |
 | CLI helper fails to start | Ensure `python3` is on `PATH`, or set `FREEBUFF_PYTHON`. |
@@ -254,7 +263,11 @@ by the labels in `.github/release.yml`.
 ## Notes and limitations
 
 - OpenCode tool calls are not forwarded: the official CLI owns its own tool
-  runtime, so the bridge is text in, text out.
+  runtime, so the bridge is text in, text out. Commands that the CLI itself runs
+  are visible as activity in the reasoning stream, but OpenCode cannot control
+  them.
+- Thinking is read from the CLI's transcript. Models that do not write reasoning
+  blocks simply produce no reasoning stream; the answer is unaffected.
 - Model availability and plans are controlled by Freebuff and can change at any
   time; the checked-in snapshot is a convenience, not a contract.
 - The bridge binds to loopback only. Do not expose it publicly.

@@ -72,6 +72,20 @@ export function promptFromMessages(messages: unknown): string {
   return contentToText(chosen.content).replace(/\s+/g, " ").trim().slice(0, 16_000)
 }
 
+/**
+ * Guard the expensive part of the bridge: launching the official CLI creates a
+ * metered Freebuff session. Model listing, health checks, title generation and
+ * probe requests must never reach that point.
+ */
+export function shouldRunCLI(body: Record<string, unknown>): boolean {
+  if (!Array.isArray(body.messages)) return false
+  const messages = body.messages as ChatMessage[]
+  const hasUserText = messages.some(
+    (message) => message?.role === "user" && contentToText(message.content).trim().length > 0,
+  )
+  return hasUserText && promptFromMessages(messages).length > 0
+}
+
 /** Parse an SSE body into one aggregated result. */
 export function parseSSE(raw: unknown): ParsedResult {
   let text = ""

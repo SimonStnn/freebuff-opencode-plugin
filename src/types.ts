@@ -82,6 +82,11 @@ export interface ParsedResult {
   usage: Record<string, unknown> | null
 }
 
+// Progressive updates read from the official CLI's own transcript.
+export type CLIEvent =
+  | { type: "reasoning" | "content" | "activity"; text: string }
+  | { type: "result"; ok: boolean; text: string; error: string }
+
 export interface BridgeOptions {
   port?: number
   host?: string

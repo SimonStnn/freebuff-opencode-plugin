@@ -5,8 +5,14 @@ The CLI is the supported way to use Freebuff free mode. This helper drives its
 real terminal UI through a PTY, then reads the CLI's own local chat transcript.
 It never calls Freebuff's chat API directly.
 
-Output is a single JSON object on stdout. Diagnostics go to stderr only when
-FREEBUFF_CLI_DEBUG=1.
+Progress is printed as newline-delimited JSON while the CLI works:
+
+    {"type":"reasoning","text":"..."}   chain of thought
+    {"type":"activity","text":"..."}    tool call / command being executed
+    {"type":"content","text":"..."}     user-facing answer text as it grows
+    {"type":"result","ok":true,...}     final result
+
+Diagnostics go to stderr only when FREEBUFF_CLI_DEBUG=1.
 """
 
 import argparse
@@ -28,6 +34,10 @@ DEBUG = os.environ.get("FREEBUFF_CLI_DEBUG") == "1"
 def debug(message):
     if DEBUG:
         print(f"[freebuff-cli] {message}", file=sys.stderr, flush=True)
+
+
+def emit(event):
+    print(json.dumps(event, ensure_ascii=False), flush=True)
 
 
 def write_json(path, value):
@@ -71,6 +81,35 @@ def kill(process, pgid):
         pass
 
 
+def describe_tool(block):
+    """Turn a transcript tool block into one readable activity line."""
+    name = str(block.get("toolName") or "tool")
+    payload = block.get("input")
+    detail = ""
+    if isinstance(payload, dict):
+        for key in ("command", "cmd", "path", "paths", "query", "pattern"):
+            if key in payload:
+                value = payload[key]
+                detail = " ".join(map(str, value)) if isinstance(value, list) else str(value)
+                break
+        if not detail:
+            detail = json.dumps(payload, ensure_ascii=False)[:200]
+    elif payload:
+        detail = str(payload)[:200]
+    line = f"⚙ {name}"
+    if detail:
+        line += f" — {detail}"
+    output = str(block.get("output") or "").strip()
+    if output:
+        preview = output[:200].replace("\n", " ")
+        line += f"\n↳ {preview}"
+    return line + "\n"
+
+
+def block_text(block):
+    return str(block.get("content") or "")
+
+
 def parse_args():
     parser = argparse.ArgumentParser()
     parser.add_argument("--prompt", required=True)
@@ -89,7 +128,7 @@ def main():
     cli = os.environ.get("FREEBUFF_CLI") or shutil.which("freebuff")
 
     if not cli:
-        print(json.dumps({"ok": False, "error": "freebuff CLI not found in PATH"}))
+        emit({"type": "result", "ok": False, "text": "", "error": "freebuff CLI not found in PATH"})
         return
 
     config.mkdir(parents=True, exist_ok=True)
@@ -150,6 +189,7 @@ def main():
 
         answer = ""
         error = ""
+        emitted = {}
         try:
             # Wait until the CLI's input box is on screen before typing.
             while time.time() < min(started + 30, deadline):
@@ -163,7 +203,7 @@ def main():
             write_all(master, prompt.encode("utf-8") + b"\r")
 
             while time.time() < deadline and not answer:
-                pump(0.5)
+                pump(0.25)
                 if not projects.exists():
                     continue
                 for path in sorted(projects.glob("*/chats/*/chat-messages.json")):
@@ -180,16 +220,46 @@ def main():
                     if not indices:
                         continue
                     for message in messages[indices[-1] + 1:]:
-                        if message.get("variant") != "ai" or not message.get("isComplete"):
+                        if message.get("variant") != "ai":
                             continue
+                        identifier = str(message.get("id") or path.name)
                         blocks = message.get("blocks") or []
-                        text = "".join(
-                            block.get("content", "")
-                            for block in blocks
-                            if isinstance(block, dict) and block.get("type") == "text"
-                        )
-                        if text.strip():
-                            answer = text
+                        for position, block in enumerate(blocks):
+                            if not isinstance(block, dict):
+                                continue
+                            key = (identifier, position, block.get("type"))
+                            kind = block.get("type")
+                            if kind == "text":
+                                text = block_text(block)
+                                sent = emitted.get(key, 0)
+                                if len(text) > sent:
+                                    delta = text[sent:]
+                                    emitted[key] = len(text)
+                                    if block.get("textType") == "reasoning":
+                                        emit({"type": "reasoning", "text": delta})
+                                    else:
+                                        emit({"type": "content", "text": delta})
+                            elif kind == "tool":
+                                line = describe_tool(block)
+                                if emitted.get(key) != line:
+                                    emitted[key] = line
+                                    emit({"type": "activity", "text": line})
+                        if not message.get("isComplete"):
+                            continue
+                        visible = [
+                            block_text(block) for block in blocks
+                            if isinstance(block, dict)
+                            and block.get("type") == "text"
+                            and block.get("textType") != "reasoning"
+                            and block_text(block).strip()
+                        ]
+                        answer = "".join(visible).strip()
+                        if not answer:
+                            answer = "".join(
+                                block_text(block) for block in blocks
+                                if isinstance(block, dict) and block.get("type") == "text"
+                            ).strip()
+                        if answer:
                             debug(f"answer found in {path}")
                             break
                     if answer:
@@ -220,16 +290,17 @@ def main():
             except OSError:
                 pass
 
-        print(json.dumps({
+        emit({
+            "type": "result",
             "ok": bool(answer),
             "text": answer,
             "error": error,
             "exitCode": process.returncode,
-        }))
+        })
 
 
 if __name__ == "__main__":
     try:
         main()
     except Exception as exc:
-        print(json.dumps({"ok": False, "text": "", "error": str(exc)}))
+        emit({"type": "result", "ok": False, "text": "", "error": str(exc)})

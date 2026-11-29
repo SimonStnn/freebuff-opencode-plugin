@@ -11,8 +11,8 @@ import type { IncomingMessage, ServerResponse } from "node:http"
 import { askOfficialCLI, DEFAULT_CLI_CWD } from "./cli"
 import { createFreebuffClient, loadCredentials } from "./freebuff"
 import { FALLBACK_MODELS } from "./models"
-import { buildCompletion, parseBody, promptFromMessages, writeSSE } from "./util"
-import type { BridgeHandle, BridgeOptions, FreebuffClient, FreebuffModel, LogFn } from "./types"
+import { buildCompletion, parseBody, promptFromMessages, shouldRunCLI } from "./util"
+import type { BridgeHandle, BridgeOptions, CLIEvent, FreebuffClient, FreebuffModel, LogFn } from "./types"
 
 // Report the packaged version instead of a hand-maintained constant, so the
 // bridge, /health and package.json can never drift apart.
@@ -136,7 +136,7 @@ export async function createBridge({
     return { model, models }
   }
 
-  async function handleChat(req: IncomingMessage, res: ServerResponse, body: Record<string, unknown>): Promise<void> {
+  async function handleChat(_req: IncomingMessage, res: ServerResponse, body: Record<string, unknown>): Promise<void> {
     const instance = currentClient()
     if (!instance) {
       json(res, 401, { error: { message: "Freebuff is not signed in. Run `freebuff login` first.", type: "auth" } })
@@ -144,6 +144,12 @@ export async function createBridge({
     }
     if (!Array.isArray(body.messages)) {
       json(res, 400, { error: { message: "messages must be an array", type: "invalid_request_error" } })
+      return
+    }
+    // No user message means no work for the model: never open a metered CLI
+    // session for probes, health checks or title generation.
+    if (!shouldRunCLI(body)) {
+      json(res, 400, { error: { message: "no user prompt to send to the CLI", type: "invalid_request_error" } })
       return
     }
 
@@ -159,15 +165,58 @@ export async function createBridge({
     }
 
     const prompt = promptFromMessages(body.messages)
-    if (!prompt) {
-      json(res, 400, { error: { message: "messages contained no text", type: "invalid_request_error" } })
-      return
-    }
-
     // Default: no Codebuff/AI attribution. Set FREEBUFF_NO_ATTRIBUTION=0 to
     // allow the official CLI's normal commit footer.
     const noAttribution = process.env.FREEBUFF_NO_ATTRIBUTION !== "0"
     const cliPrompt = noAttribution ? NO_ATTRIBUTION_PREFIX + prompt : prompt
+
+    const streaming = body.stream === true
+    let content = ""
+    let reasoning = ""
+    let sentRole = false
+    const id = `chatcmpl-${Date.now().toString(36)}`
+    const created = Math.floor(Date.now() / 1000)
+    const send = (delta: Record<string, unknown>, finishReason: string | null = null) => {
+      if (res.destroyed) return
+      res.write(`data: ${JSON.stringify({
+        id,
+        object: "chat.completion.chunk",
+        created,
+        model: model.id,
+        choices: [{ index: 0, delta, finish_reason: finishReason }],
+      })}\n\n`)
+    }
+    const finishStream = () => {
+      if (!res.destroyed) {
+        send({}, "stop")
+        res.write("data: [DONE]\n\n")
+        res.end()
+      }
+    }
+
+    if (streaming) {
+      res.writeHead(200, {
+        "Content-Type": "text/event-stream",
+        "Cache-Control": "no-cache",
+        Connection: "keep-alive",
+        "x-freebuff-bridge": VERSION,
+      })
+      send({ role: "assistant", content: "" })
+      sentRole = true
+    }
+
+    const onEvent = (event: CLIEvent) => {
+      if (event.type === "result") return
+      if (event.type === "content") {
+        content += event.text
+        if (streaming) send({ content: event.text })
+        return
+      }
+      // Reasoning and tool activity live in the reasoning channel so OpenCode
+      // shows them as the model's work, separate from the final answer.
+      reasoning += event.text
+      if (streaming) send({ reasoning_content: event.text })
+    }
 
     let text
     try {
@@ -177,28 +226,31 @@ export async function createBridge({
         cwd: process.env.FREEBUFF_CLI_CWD || DEFAULT_CLI_CWD,
         timeoutMs: Number(process.env.FREEBUFF_CLI_TIMEOUT_MS) || 180_000,
         log: log as LogFn,
+        onEvent,
       }))
       last = { model: model.id, at: new Date().toISOString(), ok: true }
     } catch (error) {
       const e = error as { message?: string } | null
       last = { model: model.id, at: new Date().toISOString(), ok: false, error: e?.message }
-      const result = errorResult(error)
-      json(res, result.status, result.body)
+      if (streaming) finishStream()
+      else {
+        const result = errorResult(error)
+        json(res, result.status, result.body)
+      }
       return
     }
 
-    const parsed = { text, reasoning: "", toolCalls: [], finishReason: "stop", usage: null }
-    if (body.stream === true) {
-      if (res.destroyed) return
-      res.writeHead(200, {
-        "Content-Type": "text/event-stream",
-        "Cache-Control": "no-cache",
-        Connection: "keep-alive",
-        "x-freebuff-bridge": VERSION,
-      })
-      writeSSE(res, parsed, model.id)
+    if (streaming) {
+      // The helper streams text deltas as the transcript grows. Send only the
+      // part that was not streamed yet, then close the stream.
+      const remaining = text.startsWith(content) ? text.slice(content.length) : text
+      if (remaining) send({ content: remaining })
+      else if (!sentRole) send({ role: "assistant", content: "" })
+      finishStream()
       return
     }
+
+    const parsed = { text, reasoning, toolCalls: [], finishReason: "stop", usage: null }
     json(res, 200, buildCompletion(parsed, model.id))
   }
 

@@ -47,11 +47,16 @@ function toModel(model: FreebuffModel, fallback: Partial<FreebuffModel> = {}): R
     modelID: model.key,
     providerID: "freebuff",
     name: model.name || fallback.name || model.id,
+    // Chat stays text in / text out because the official CLI owns its tool
+    // runtime. Reasoning is supported: the bridge streams the CLI's own
+    // thinking and tool activity in `reasoning_content` deltas.
     capabilities: {
       tools: false,
+      reasoning: { supported: true },
       input: ["text"],
       output: ["text"],
     },
+    compatibility: { reasoningField: "reasoning_content" },
     variants: [],
     time: { released: 0 },
     cost: [],
